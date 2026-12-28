@@ -44,7 +44,7 @@ export function mountBasketballAnalysis(root,{onAvailability}={}) {
     ]),node('p',`Corte: ${time(value.cutoff)} · ${evidenceSampleLabel(value.evidence)}`,'calendar-note'));
     if(value.market.observed)body.append(node('p',Object.entries(value.market.observed).map(([key,row])=>`${key==='home'?'Local':key==='away'?'Visitante':'Jugador'}: ${row.hits} de ${row.n} cumplieron`).join(' · ')));
     if(value.projection)body.append(node('p',`Media de minutos jugados: ${num(value.projection.averageMinutes)}. Minutos proyectados por historial: ${num(value.projection.projectedMinutes)}. ${value.projection.note}`));
-    else body.append(node('p','La distribucion resume totales de partidos anteriores de ambos equipos; los enfrentamientos directos pueden aparecer en ambas muestras.','calendar-note'));
+    else body.append(node('p',`Totales de ${value.distribution.n} encuentros distintos de ambos equipos en el periodo elegido.`,'calendar-note'));
     if(value.quote)body.append(grid([['Cuota anotada / cuota teorica',`${num(value.quote.odds)} / ${num(value.quote.fairOdds)}`],['Probabilidad implicita / sin margen',`${pct(value.quote.impliedProbability)} / ${pct(value.quote.noVigProbability)}`],['Retorno teorico por unidad',value.quote.theoreticalEV==null?'s/d':num(value.quote.theoreticalEV)]]),node('p',`${value.quote.bookmaker} · ${time(value.quote.quotedAt)} · ${value.quote.note}`,'calendar-note'));
     const reasons=node('details'),title=node('summary',`Que falta verificar (${value.reasons.length})`),list=node('ul');list.append(...value.reasons.map(text=>node('li',text)));reasons.append(title,list);body.append(reasons);controls();
   }
@@ -67,7 +67,14 @@ export function mountBasketballAnalysis(root,{onAvailability}={}) {
   }catch(error){officialBody.textContent=error.message;}}
   async function showJournal(){refreshJournal.disabled=true;try{const value=await api('analysis/journal');journalBody.replaceChildren(node('p',`${value.total} registros · ${value.pending} pendientes · ${value.invalid} con integridad invalida. ${value.note}`));
     journalBody.append(node('p',`Simulacion con cuota: n=${value.simulated.n}, ${num(value.simulated.units)} unidades, ROI simulado ${pct(value.simulated.roi)}.`));
-    for(const [key,row]of Object.entries(value.groups))journalBody.append(node('p',`${key}: n=${row.n}; cumplidas ${pct(row.hitRate)}; Brier ${num(row.brier)}; log loss ${num(row.logLoss)}; devoluciones ${row.pushes}. ${row.note}`));
+    for(const [key,row]of Object.entries(value.byCondition || value.groups)){
+      const [group,line]=key.split(':');
+      const period=group.endsWith('-q1')?'1Q':group.endsWith('-ht')?'Descanso':'Final';
+      const label=group.startsWith('winner-')?`${period} · ${({away:'Visitante',draw:'Empate'})[line]||'Local'}`
+        :group.startsWith('spread-')?`Hándicap local ${line}`
+        :`${group.startsWith('player-')?names[group.slice(7)]:period+' · Total'} · Más de ${line}`;
+      journalBody.append(node('p',`${label} · n=${row.n} · selecciones cumplidas ${pct(row.hitRate)} · Brier ${num(row.brier)} · log loss ${num(row.logLoss)} · devoluciones ${row.pushes}. ${row.note}`));
+    }
     for(const row of value.records.slice(0,30))journalBody.append(node('p',`${time(row.fixture.date)} · ${row.label} · ${pct(row.probability)} · ${row.state}${row.duplicate?' · excluida de evaluacion por mercado repetido':''}`));
   }catch(error){journalBody.textContent=error.message;}finally{refreshJournal.disabled=false;}}
   for(const input of[target,metric,direction,line])input.addEventListener('change',()=>{resetQuote();analysis=null;controls();void calculate();});

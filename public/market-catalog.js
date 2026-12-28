@@ -28,7 +28,9 @@ export const FOOTBALL_GROUPS = { ...FOOTBALL_FT_GROUPS, tiros: 'Tiros', ...FOOTB
 export function marketGroupLabel(group, sport) {
   if (sport === 'football' || group in FOOTBALL_GROUPS) return FOOTBALL_GROUPS[group] || group;
   return ({ winner: 'Ganador', total: 'Total de puntos', spread: 'Handicap', 'q1-winner': 'Ganador del primer cuarto', 'ht-winner': 'Ganador al descanso', 'q1-total': 'Total primer cuarto', 'ht-total': 'Total al descanso',
-    'team-total': 'Total por equipo', games: 'Juegos', sets: 'Sets', aces: 'Aces', breaks: 'Quiebres' })[group] || group;
+    'team-total': 'Total por equipo', 'team-total-home': 'Total del local', 'team-total-away': 'Total del visitante',
+    'player-points': 'Puntos del jugador', 'player-rebounds': 'Rebotes', 'player-assists': 'Asistencias', 'player-pra': 'PRA', 'player-threes': 'Triples',
+    games: 'Juegos', sets: 'Sets', aces: 'Aces', breaks: 'Quiebres' })[group] || group;
 }
 export function selectConditionMarkets(markets, { group = 'all', direction = 'both', line } = {}) {
   // Select every matching condition. Ranking/limits belong to the view, not to selection.

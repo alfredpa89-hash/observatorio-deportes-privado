@@ -125,11 +125,13 @@ evalRead.addEventListener('click', async () => {
   try {
     const tennis = evalLeague.value === 'tennis';
     const result = await jsonRequest(`/api/daily-overview/evaluation?${new URLSearchParams({ sport: tennis ? 'tennis' : 'basketball', league: evalLeague.value })}`);
-    const groups = tennis ? result.groups : Object.entries(result.summary || {}).map(([group, data]) => ({ group, ...data }));
+    const groups = tennis ? result.byCondition || result.groups : Object.entries(result.byCondition || result.summary || {}).map(([group, data]) => ({ group, ...data }));
     evaluationBody.replaceChildren(node('p', `${tennis ? result.snapshots : result.frozen} registros sellados. ${result.pending ?? result.exclusions?.pending ?? 0} pendientes. Esta lectura no cambia la calibracion.`));
     if (!groups.length) evaluationBody.append(node('p', 'Todavia no hay resultados evaluables. Las vistas sin sellar no se contabilizan como pronosticos anteriores al partido.'));
     for (const row of groups) {
-      const detail = node('details'), bins = node('ul'); detail.append(node('summary', `${row.group}: n=${row.n} · acierto ${num(row.accuracy)} % · Brier ${row.brier == null ? 's/d' : row.brier.toFixed(4)} · log loss ${row.logLoss == null ? 's/d' : row.logLoss.toFixed(4)}`));
+      const [group, line] = row.group.split(':');
+      const condition = tennis ? row.group : [marketGroupLabel(group, 'basketball'), line && (group === 'spread' ? `Local ${line}` : `Más de ${line}`)].filter(Boolean).join(' · ');
+      const detail = node('details'), bins = node('ul'); detail.append(node('summary', `${condition} · n=${row.n} · acierto ${num(row.accuracy)} % · Brier ${row.brier == null ? 's/d' : row.brier.toFixed(4)} · log loss ${row.logLoss == null ? 's/d' : row.logLoss.toFixed(4)}`));
       bins.append(...(row.bins || []).filter(bin => bin.n).map(bin => node('li', `${bin.from}–${bin.to} %: ${bin.n} casos; anunciado ${num(bin.predicted)} %, observado ${num(bin.observed)} %.`))); detail.append(bins); evaluationBody.append(detail);
     }
     evaluationBody.append(node('p', 'La eficacia sigue pendiente de una muestra suficiente y comparaciones temporales. No se convierte acierto en rentabilidad.'));

@@ -250,7 +250,7 @@ async function renderEvaluation() {
   const result = await api('evaluation');
   evaluationNote.textContent = `${result.version}. Ventana prospectiva fija: 20. Experimental, sin calibracion ni rentabilidad. Invalidos: ${result.exclusions.invalid}; retiros: ${result.exclusions.retired}; cambios de formato: ${result.exclusions.formatChanged}; reprogramados: ${result.exclusions.rescheduled}. Resultados sin fecha exacta y coincidencia unica quedan pendientes.`;
   kpis(evaluationKpis, [['Pronosticos sellados', result.snapshots], ['Pendientes de resultado verificado', result.exclusions.pending], ['Error absoluto de juegos', num(result.gamesMAE)], ['Muestra de juegos', result.gamesN]]);
-  evaluationTable.fill(result.groups.map(row => [row.group, row.n, pct(row.accuracy), num(row.brier), num(row.logLoss), row.missing]));
+  evaluationTable.fill((result.byCondition || result.groups).map(row => [row.group, row.n, pct(row.accuracy), num(row.brier), num(row.logLoss), row.missing]));
   const backtest = result.historical;
   backtestNote.textContent = backtest ? `${backtest.note} Evaluados: ${backtest.n}; omitidos: ${backtest.skipped}; acierto ${pct(backtest.accuracy)}; Brier ${num(backtest.brier)}; log loss ${num(backtest.logLoss)}; error de juegos ${num(backtest.gamesMAE)} (n=${backtest.gamesN}). Corte: ${date(backtest.config.cutoff)}, superficie: ${backtest.config.surface}, ventana: ${backtest.config.lookback}.` : 'Sin validacion retrospectiva guardada.';
   binsTable.fill((backtest?.bins || []).filter(row => row.n).map(row => [`${row.from} a ${row.to} %`, row.n, pct(row.predicted), pct(row.observed), interval(row)]));

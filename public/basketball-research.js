@@ -40,10 +40,17 @@ async function task(action) {
 }
 function sourceLink(url, label) { const link = node('a', label); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; return link; }
 function renderCalibration() {
-  const bins = state?.evaluation.summary[$('br-calibration-group').value]?.bins || [];
+  const bins = (state?.evaluation.byCondition || state?.evaluation.summary)?.[$('br-calibration-group').value]?.bins || [];
   table('br-calibration', bins.filter(bin => bin.n).map(bin => row([`${bin.from}–${bin.to} %`, bin.n, pct(bin.predicted), pct(bin.observed), `${pct(bin.low)} a ${pct(bin.high)}`])), 5, 'Sin resultados evaluables para este escenario.');
 }
-function summary(id, value = {}) { table(id, Object.entries(value).map(([group, result]) => row([labels[group] || group, result.n, pct(result.accuracy), score(result.brier), score(result.logLoss), result.missing])), 6, 'Sin resultados evaluables. No se ha demostrado eficacia.'); }
+function conditionLabel(key) {
+  const [group, line] = key.split(':');
+  const title = labels[group] || group;
+  if (!line) return title;
+  if (group === 'spread') return `${title} · Local ${Number(line) >= 0 ? '+' : ''}${line}`;
+  return `${title} · Más de ${line}`;
+}
+function summary(id, value = {}) { table(id, Object.entries(value).map(([group, result]) => row([conditionLabel(group), result.n, pct(result.accuracy), score(result.brier), score(result.logLoss), result.missing])), 6, 'Sin resultados evaluables. No se ha demostrado eficacia.'); }
 function playersForFixture() {
   const fixture = state?.fixtures.find(item => item.id === $('br-fixture').value);
   replaceOptions('br-forecast-player', [option('', 'Seleccionar jugador'), ...(state?.players || []).map((player, index) => ({ player, index })).filter(({ player }) => fixture && [fixture.home, fixture.away].includes(player.team)).map(({ player, index }) => option(String(index), `${player.name} · ${player.team}`))]);
@@ -115,9 +122,11 @@ function render() {
     const outcome = evaluation.outcomes.find(item => item.snapshotId === snapshot.id && item.marketId === market.id)?.outcome;
     return row([`${snapshot.fixture.home} - ${snapshot.fixture.away}${snapshot.playerProjection ? ` · ${snapshot.playerProjection.player} · ${num(snapshot.playerProjection.projectedMinutes)} min` : ''}`, date(snapshot.fixture.date), `${date(snapshot.createdAt)} · ${snapshot.version}`, market.label, pct(market.probability), outcome === 1 ? 'Ocurrió' : outcome === 0 ? 'No ocurrió' : outcome === 'push' ? 'Nulo' : outcome === null ? 'Dato faltante' : 'Pendiente', snapshot.valid ? 'Verificada' : 'INVÁLIDA']);
   })), 7, 'No hay pronósticos sellados en este archivo y temporada.');
-  summary('br-evaluation', evaluation.summary);
+  const conditions = evaluation.byCondition || evaluation.summary;
+  summary('br-evaluation', conditions);
   $('br-evaluation-note').textContent = `${evaluation.completed} registros finalizados · ${evaluation.pending} pendientes · ${evaluation.invalid} inválidos · ${evaluation.rescheduled} reprogramados excluidos. Error total FT: ${num(evaluation.mae.ft.value)} puntos (n=${evaluation.mae.ft.n}); referencia ${num(evaluation.baseline.totalMae)}. Error de minutos: ${num(evaluation.minutesMae.value)} (n=${evaluation.minutesMae.n}). ${Object.entries(evaluation.individualMae).map(([metric, value]) => `${labels[`player-${metric}`]}: error ${num(value.value)} (n=${value.n}).`).join(' ')} ${evaluation.note} Evaluación acumulada por competición, no solo de la temporada visible.`;
-  replaceOptions('br-calibration-group', Object.keys(evaluation.summary).map(group => option(group, labels[group] || group))); renderCalibration();
+  $('br-evaluation-note').textContent += ` Identidades ambiguas: ${evaluation.ambiguous || 0}. Las devoluciones se excluyen de la puntuación. El acierto mide la clasificación con umbral del 50 %.`;
+  replaceOptions('br-calibration-group', Object.keys(conditions).map(group => option(group, conditionLabel(group)))); renderCalibration();
   summary('br-historical', state.historical?.summary);
   $('br-historical-note').textContent = state.historical ? `${state.historical.method} Muestra de validación: ${state.historical.n}. Error total ${num(state.historical.mae.ft)}; referencia ${num(state.historical.mae.baseline)}. ${state.historical.note}` : 'Mínimo 100 resultados. Separación cronológica 70 % / 30 %; no modifica la calibración de octubre.';
   const flag = value => value === true ? 'Anunciada' : value === false ? 'No anunciada' : 'Sin verificar';

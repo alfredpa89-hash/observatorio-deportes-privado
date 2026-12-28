@@ -14,7 +14,16 @@ export function admissibleGame(game, now = Date.now()) {
 }
 
 export function teamValue(periods, period) {
-  if (period === 'ht') return completeSum([periods?.q1, periods?.q2]);
+  if (period === 'ht') {
+    const sum = completeSum([periods?.q1, periods?.q2]);
+    if (sum !== null) {
+      if (number(periods.ht) !== null && sum !== periods.ht) return null;
+      return number(periods.ft) !== null && sum > periods.ft ? null : sum;
+    }
+    const recorded = number(periods?.ht);
+    if (recorded === null || [periods?.q1, periods?.q2].some(value => number(value) !== null && value > recorded)) return null;
+    return number(periods?.ft) !== null && recorded > periods.ft ? null : recorded;
+  }
   return number(periods?.[period]);
 }
 export function playerPeriod(player, period) {
@@ -41,8 +50,9 @@ export function inspectGame(game) {
     const periods = game.periods?.[side] || {};
     const regulation = completeSum(QUARTERS.map(q => periods[q])), final = number(periods.ft), ot = number(periods.ot);
     const half = teamValue(periods, 'ht');
+    if (number(periods.ht) !== null && half === null) errors.push(`${side}: descanso incompatible con los datos del partido`);
+    if (half !== null && final !== null && half > final) errors.push(`${side}: descanso superior al total`);
     QUARTERS.filter(q => number(periods[q]) === null).forEach(q => missing.push(`${side}: ${q}`));
-    if (half !== null && number(periods.ht) !== null && half !== periods.ht) errors.push(`${side}: descanso no coincide con Q1 + Q2`);
     if (regulation !== null && final !== null && (ot !== null ? regulation + ot !== final : regulation !== final)) errors.push(`${side}: cuartos y prorroga no coinciden con el final`);
   }
   for (const player of game.players || []) {
