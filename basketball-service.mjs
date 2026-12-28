@@ -40,6 +40,10 @@ export function createBasketballService({ getStore, persist, getApiKey = () => n
     const extra = Object.values(data().datasets[key] || {}).flatMap(dataset => dataset.matches || []);
     const byIdentity = new Map(base.map(game => [gameKey(game), game]));
     for (const game of extra) { const previous = byIdentity.get(gameKey(game));
+      if (previous && (previous.season !== game.season || previous.homePoints !== game.homePoints || previous.awayPoints !== game.awayPoints)) {
+        byIdentity.set(gameKey(game), { ...previous, integrityWarning: 'Marcador o temporada en conflicto. Se conserva la fuente original sin mezclar estadísticas.' });
+        continue;
+      }
       byIdentity.set(gameKey(game), previous ? { ...previous, apiId: game.apiId, homeId: game.homeId, awayId: game.awayId,
         stats: Object.fromEntries(['home', 'away'].map(side => [side, { ...previous.stats?.[side], ...Object.fromEntries(Object.entries(game.stats?.[side] || {}).filter(([, value]) => value != null)) }])) } : game); }
     return [...byIdentity.values()].sort((a, b) => a.date.localeCompare(b.date));
@@ -54,8 +58,11 @@ export function createBasketballService({ getStore, persist, getApiKey = () => n
   function players(key) {
     const allGames = matches(key), byApi = new Map(allGames.filter(game => game.apiId).map(game => [String(game.apiId), game.id]));
     const extra = data().players.filter(row => row.league === key).map(row => ({ ...row, matchId: byApi.get(String(row.apiMatchId)) || row.matchId }));
-    const base = key === 'nba' ? (getStore().playerLogs || []).filter(row => row.sport === 'nba').map(row => ({ ...row, league: key })) : [];
-    return [...new Map([...extra, ...base].map(row => [`${row.matchId}:${row.team}:${row.name}`, row])).values()];
+    const base = key === 'nba' ? (getStore().playerLogs || []).filter(row => row.sport === 'nba').map(row => ({ ...row, league: key, matchId: row.matchId ?? row.eventId })) : [];
+    return [...new Map([...extra, ...base].map(row => {
+      const event = row.matchId ?? `${row.date}:${row.opponent}`;
+      return [`${row.season}:${event}:${row.team}:${row.name}`, row];
+    })).values()];
   }
   function state() {
     return { connected: Boolean(getApiKey()), cost: 0, modelVersion: MODEL_VERSION, trial: trialSummary(),
@@ -232,7 +239,7 @@ export function createBasketballService({ getStore, persist, getApiKey = () => n
     for (const key of Object.keys(LEAGUES)) {
       const saved = new Set(trial.snapshots.filter(row => row.league === key).flatMap(row => [String(row.fixture.id), gameKey(row.fixture)]));
       for (const fixture of fixtures(key, SEASONS[0])) {
-        if (saved.has(String(fixture.id)) || saved.has(gameKey(fixture)) || fixture.status && !['NS', 'Scheduled', 'STATUS_SCHEDULED'].includes(fixture.status) || Date.parse(fixture.date) <= time + 5 * 60000 || Date.parse(fixture.date) > last || fixture.date >= TRIAL_END ||
+        if (fixture.timeKnown === false || fixture.referenceOnly || saved.has(String(fixture.id)) || saved.has(gameKey(fixture)) || fixture.status && !['NS', 'Scheduled', 'STATUS_SCHEDULED'].includes(fixture.status) || Date.parse(fixture.date) <= time + 5 * 60000 || Date.parse(fixture.date) > last || fixture.date >= TRIAL_END ||
           fixture.date < trial.startedAt || key === 'nba' && fixture.date < NBA_START) continue;
         const context = priorGames(matches(key).filter(game => game.season <= SEASONS[0]), clock(), key).slice(-800);
         const result = buildBasketballReport({ ...fixture, league: key, matches: context, cutoff: clock(), lookback: 20, calibration: trial.calibration[key] });
@@ -316,7 +323,8 @@ export function createBasketballService({ getStore, persist, getApiKey = () => n
         const v = Object.fromEntries(header.map((field, index) => [field, row[index] || '']));
         const date = parseCsvDateTime(v.date, v.time, 'America/Guayaquil'), home = v.home.trim(), away = v.away.trim();
         if (!date || !home || !away || home === away || key === 'nba' && !regularNba(date, selected, v.phase)) { skipped++; continue; }
-        const game = { id: v.id || `personal:${key}:${date}:${home}:${away}`, league: key, season: selected, date, home, away, seasonType: 2, source: 'CSV personal', stats: {} };
+        const game = { id: v.id || `personal:${key}:${date}:${home}:${away}`, league: key, season: selected, date, home, away, seasonType: 2, source: 'CSV personal', stats: {},
+          timeKnown: !date.endsWith('T04:59:59.999Z') };
         const hp = count(v.home_points), ap = count(v.away_points);
         if (v.home_points === '' && v.away_points === '' && date > clock()) { game.status = 'NS'; upcoming.push(game); continue; }
         if (!hp || !ap || hp === ap || date >= clock()) { skipped++; continue; }

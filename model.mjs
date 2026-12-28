@@ -61,6 +61,25 @@ export function isFinished(match) {
     nonNegativeInteger(match.awayGoals) !== null;
 }
 
+// Older feeds store kick-off, while a date without a time is already placed
+// at the end of the local day by the CSV importer. Never admit an unfinished
+// result just because the match has started.
+export function footballAvailableTime(match) {
+  const start = dateValue(match.date);
+  if (start === null) return NaN;
+  if (match.availableAfter != null || match.finishedAt != null) {
+    const end = dateValue(match.availableAfter ?? match.finishedAt);
+    return end !== null && end >= start ? end : NaN;
+  }
+  if (/T04:59:59\.999Z$/.test(match.date)) return start;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(match.date)) return start + 29 * 3600000;
+  if (match.timeKnown === false) {
+    const day = Math.floor((start - 5 * 3600000) / 86400000);
+    return (day + 1) * 86400000 + 5 * 3600000 - 1;
+  }
+  return start + 3 * 3600000;
+}
+
 export function metricPair(match, metric) {
   if (metric === 'halfTimeGoals' || metric === 'halfTimeCorners') {
     const field = metric === 'halfTimeGoals' ? 'Goals' : 'Corners';
@@ -89,7 +108,7 @@ export function metricPair(match, metric) {
   return [nonNegativeInteger(home?.[metric]), nonNegativeInteger(away?.[metric])];
 }
 
-function metricTotal(match, metric) {
+export function metricTotal(match, metric) {
   const [home, away] = metricPair(match, metric);
   return home === null || away === null ? null : home + away;
 }
@@ -369,8 +388,7 @@ export function buildReport({
   const league = matches.filter(match =>
     String(match.leagueKey) === String(leagueKey) &&
     isFinished(match) &&
-    dateValue(match.date) !== null &&
-    dateValue(match.date) < cutoffTime &&
+    footballAvailableTime(match) < cutoffTime &&
     belongsToSelectedHistory(match, season))
     .sort((a, b) => dateValue(b.date) - dateValue(a.date));
   const homeKey = teamKey(home);

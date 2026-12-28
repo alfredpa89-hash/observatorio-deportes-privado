@@ -29,6 +29,18 @@ test('missing quarter/half/pace data remains unavailable, not a final-score frac
   assert.equal(report.meta.periods.q1, null); assert.equal(report.meta.periods.ht, null); assert.equal(report.meta.periods.ft.pace, null);
   assert.equal(report.markets.find(m => m.id === 'q1-total-over').probability, null);
 });
+test('missing periods stay within the last N games and period winners use the correct team orientation', () => {
+  const matches = games();
+  matches.at(-1).stats = {};
+  const report = buildBasketballReport({ ...options, matches });
+  assert.equal(report.meta.periods.q1.homeN, 19);
+  assert.equal(report.meta.periods.ht.awayN, 19);
+  const observed = report.markets.find(m => m.id === 'q1-home-win').observed;
+  assert.deepEqual(observed.home, { n: 19, hits: 9 });
+  assert.deepEqual(observed.away, { n: 19, hits: 9 });
+  matches.at(-2).stats.home.firstQuarterPoints = 100;
+  assert.equal(buildBasketballReport({ ...options, matches }).meta.periods.q1.homeN, 18);
+});
 test('availability excludes overlapping, future, other-league and preseason results', () => {
   const history = games(), r = buildBasketballReport({ ...options, matches: history });
   const additions = [
@@ -56,6 +68,11 @@ test('calibration never uses a future date, another model/window or non-referenc
   const fit = { winner: { temperature: 0.5, n: 200, trainedThrough: '2026-10-01T00:00Z', version: MODEL_VERSION, lookback: 20 },
     total: { temperature: 0.5, n: 200, trainedThrough: '2026-10-01T00:00Z', version: MODEL_VERSION, lookback: 20 } };
   assert.equal(buildBasketballReport({ ...options, matches: games(), calibration: fit }).markets[0].calibrated, true);
+  const oldPeriod = { 'q1-total': { ...fit.total } };
+  const periodMarket = calibration => buildBasketballReport({ ...options, matches: games(), calibration }).markets.find(m => m.id === 'q1-total-over');
+  assert.equal(periodMarket(oldPeriod).calibrated, false);
+  oldPeriod['q1-total'].historyRule = buildBasketballReport({ ...options, matches: games() }).meta.historyRule;
+  assert.equal(periodMarket(oldPeriod).calibrated, true);
   assert.equal(buildBasketballReport({ ...options, matches: games(), calibration: fit, lookback: 10 }).markets[0].calibrated, false);
   assert.equal(buildBasketballReport({ ...options, matches: games(), calibration: fit, lookback: 30 }).markets[0].calibrated, false);
   assert.equal(buildBasketballReport({ ...options, matches: games(), calibration: fit, totalLine: 180.5 }).markets.find(m => m.id === 'total-over').calibrated, false);
@@ -140,6 +157,17 @@ function serviceFixture() {
   const service = createBasketballService({ getStore: () => store, persist: async () => { saves++; }, getApiKey: () => null, now: () => time, sports: { load: async () => {} } });
   return { store, service, setTime: value => { time = new Date(value); }, saves: () => saves };
 }
+test('legacy NBA service keeps separate ESPN appearances and excludes conflicting box scores', () => {
+  const {service,store}=serviceFixture();
+  const matches=games(6,'nba');
+  store.sports={nba:{datasets:{'2026/2027':{matches}}}};
+  store.playerLogs=matches.map(game=>({sport:'nba',season:game.season,date:game.date,team:'A',name:'P',eventId:game.id,minutes:20,values:{points:10}}));
+  store.basketball.datasets.nba={'2026/2027':{matches:[{...matches[0],homePoints:100,stats:{home:{firstQuarterPoints:40}}}]}};
+  assert.equal(service.player({league:'nba',player:'P',team:'A'}).n,6);
+  const row=service.report({...options,league:'nba'}).history.home.find(item=>item.id===matches[0].id);
+  assert.equal(row.stats.home.firstQuarterPoints,25);
+  assert.ok(row.integrityWarning);
+});
 test('trial seals only before start, is immutable/idempotent, survives source corrections and audits hashes', async () => {
   const { service, store, setTime } = serviceFixture();
   await service.startTrial(); const original = structuredClone(store.basketball.trial.snapshots);
@@ -149,7 +177,7 @@ test('trial seals only before start, is immutable/idempotent, survives source co
   store.basketball.datasets.euroleague['2026/2027'].fixtures[0].status = 'Q1';
   await service.startTrial(); assert.deepEqual(store.basketball.trial.snapshots, original);
   assert.equal(service.audit().valid, true);
-  const final = { ...games()[0], id: 'next', date: '2026-10-10T18:00:00Z' }; store.basketball.datasets.euroleague['2026/2027'].matches.push(final);
+  const final = { ...games()[0], id: 'next', home: 'A', away: 'B', date: '2026-10-10T18:00:00Z' }; store.basketball.datasets.euroleague['2026/2027'].matches.push(final);
   setTime('2026-10-11T12:00:00Z');
   const summary = service.trialSummary(); assert.equal(summary.perLeague.euroleague.completed, 1); assert.equal(summary.perLeague.euroleague.summary.winner.n, 1);
   assert.equal(service.audit().valid, true);
@@ -183,6 +211,43 @@ test('prospective evaluation excludes postponed games and compares a frozen past
   assert.equal(result.baseline.totalMae, 5);
   const changed = prospectiveEvaluation([snapshot], [{ ...game, date: '2026-07-03T18:00:00Z' }]);
   assert.equal(changed.rescheduled, 1); assert.equal(changed.completed, 0);
+});
+
+test('a reused event id, a changed start or multiple matching results cannot settle a forecast', () => {
+  const game = games()[0];
+  const snapshot = { id: 's', createdAt: '2026-06-01T00:00:00Z', fixture: game, markets: [] };
+  for (const candidate of [{ ...game, home: game.away, away: game.home }, { ...game, date: '2026-07-01T19:00:00Z' }]) {
+    const result = prospectiveEvaluation([snapshot], [candidate]);
+    assert.equal(result.completed, 0);
+    assert.equal(result.rescheduled, 1);
+  }
+  const ambiguous = prospectiveEvaluation([snapshot], [game, { ...game, id: 'other' }]);
+  assert.equal(ambiguous.ambiguous, 1);
+  assert.equal(ambiguous.completed, 0);
+});
+
+test('evaluation separates lines and conditions win probabilities on non-push outcomes', () => {
+  const game = games()[0];
+  const snapshot = { id: 's', createdAt: '2026-06-01T00:00:00Z', fixture: game, markets: [
+    { id: 'a', group: 'spread', probability: 60, pushProbability: 20, spec: { type: 'spread', side: 'home', line: -3, period: 'ft' } },
+    { id: 'b', group: 'spread', probability: 30, pushProbability: 10, spec: { type: 'spread', side: 'home', line: -15, period: 'ft' } },
+  ] };
+  const result = prospectiveEvaluation([snapshot], [game]);
+  assert.equal(result.byCondition['spread:-3'].brier, .0625);
+  assert.equal(result.byCondition['spread:-15'].pushes, 1);
+  assert.equal(result.byCondition['spread:-15'].n, 0);
+  const forecast = buildBasketballReport({ ...options, matches: games(), spreadLine: 0 });
+  assert.equal(forecast.markets.find(row => row.id === 'spread-home').probability, forecast.markets.find(row => row.id === 'home-win').probability);
+});
+
+test('ESPN eventId resolves only the matching player and date, including zero points', () => {
+  const game = games()[0];
+  const spec = { type: 'player', playerKey: 'p1', team: game.home, metric: 'points', direction: 'under', line: 4.5 };
+  const row = { eventId: game.id, team: game.home, playerKey: 'p1', minutes: 12, values: { points: 0 }, date: game.date, season: game.season, league: game.league };
+  assert.equal(marketOutcome({ spec }, game, [row]), 1);
+  assert.equal(marketOutcome({ spec }, game, [{ ...row, playerKey: 'p2' }]), null);
+  assert.equal(marketOutcome({ spec }, game, [{ ...row, minutes: 0 }]), null);
+  assert.equal(marketOutcome({ spec }, game, [row, { ...row, values: { points: 10 } }]), null);
 });
 
 test('free detail quota preserves requests for fixture and result refreshes', async () => {

@@ -1,4 +1,5 @@
 import { canonicalTeam } from './football-history.mjs';
+import { footballAvailableTime } from './model.mjs';
 import { SportsError } from './sports.mjs';
 
 const HOUR = 3600000, DAY = 24 * HOUR;
@@ -13,7 +14,7 @@ export function footballDiscipline(store, scope) {
   const refs = scope.sourceScopes || [{ key: scope.key, season: scope.season }];
   const groups = new Map(), seen = new Set();
   const logs = (store.playerLogs || []).filter(row => row.sport === 'football' && clean(row.name) && clean(row.team) && refs.some(ref => row.leagueKey === ref.key && String(row.season) === String(ref.season)) &&
-    Date.parse(row.date) < Date.parse(scope.cutoff) && Date.parse(row.availableAfter || row.date) < Date.parse(scope.cutoff) &&
+    footballAvailableTime(row) < Date.parse(scope.cutoff) &&
     scope.entities.some(entity => entity.kind === 'player' ? entity.playerKey === row.playerKey : sameTeam(entity.team, row.team, scope.country)))
     .sort((a, b) => b.date.localeCompare(a.date));
   for (const row of logs) {

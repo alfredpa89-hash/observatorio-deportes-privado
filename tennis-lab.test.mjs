@@ -110,6 +110,18 @@ test('comparison separates descriptive handicap/first-set frequencies from exper
   assert.throws(() => lab.profile({ ...selection, playerKey: 'atp:1', metric: 'setsWon', line: 2.5 }), /formato/);
   assert.throws(() => lab.comparison({ ...selection, player1Key: 'atp:1', player2Key: 'atp:1' }), /distintos/);
 });
+
+test('Elo and history follow ATP identities even if another player has the same name', () => {
+  const { lab, store } = setup();
+  const selectionForMatch = { ...selection, player1Key: 'atp:1', player2Key: 'atp:2' };
+  const before = lab.comparison(selectionForMatch);
+  const matches = store.sports.tennis.datasets['2026'].matches;
+  matches.push(result(91, { player1Id: '101', player2Id: '102', player2: 'Gamma', player1: 'Alpha' }));
+  const after = lab.comparison(selectionForMatch);
+  assert.deepEqual(after.estimates.map(row => row.probability), before.estimates.map(row => row.probability));
+  assert.deepEqual(after.estimates.map(row => row.observed), before.estimates.map(row => row.observed));
+  assert.equal(after.a.history.some(row => row.player1Id === '101'), false);
+});
 test('calendar needs real future timezone, separate players, tournament context and a public source; no purchase or feed is assumed', async () => {
   const { lab, store } = setup(), frozen = structuredClone(store.basketball);
   const added = await lab.addFixture(future); assert.equal(added.timeKnown, true);
@@ -131,6 +143,13 @@ test('daily preparation seals once, fixes its protocol at 20, keeps inputs, and 
   await assert.rejects(lab.prepare({ date: '2026-10-15' }), /Selecciona/); assert.deepEqual(store, before);
   assert.deepEqual(store.basketball, frozen);
 });
+test('preparation only seals the selected local day, even with two fixtures inside 36 hours', async () => {
+  const { lab, store } = setup();
+  await lab.addFixture(future);
+  await lab.addFixture({ ...future, date: '2026-10-17T06:00:00Z' });
+  assert.equal((await lab.prepare({ ...selection, date: '2026-10-17' })).prepared, 1);
+  assert.equal(store.tennisLab.snapshots[0].fixture.date, '2026-10-17T06:00:00.000Z');
+});
 test('new availability excludes a pick without rewriting its seal; expired latest report does not revive older availability', async () => {
   const { lab, store, advance } = setup(); await lab.addFixture(future); await lab.prepare(selection);
   const snapshot = structuredClone(store.tennisLab.snapshots[0]);
@@ -147,6 +166,9 @@ test('prospective evaluation needs unique exact-date results, excludes retiremen
   results.push({ ...completed, datePrecision: 'tournament-week' }); advance('2026-10-17T02:00:00Z');
   assert.equal(lab.evaluation().exclusions.pending, 1); results.at(-1).datePrecision = 'match-date';
   let evaluation = lab.evaluation(); assert.equal(evaluation.groups.find(row => row.group === 'resultado').n, 1); assert.equal(evaluation.gamesN, 1);
+  assert.equal(evaluation.byCondition.filter(row => row.group.startsWith('Ganador')).length, 1);
+  assert.ok(evaluation.byCondition.every(row => row.n === 1 && row.group.includes('Mejor de')));
+  assert.equal(evaluation.byCondition.length, new Set(evaluation.byCondition.map(row => row.group)).size);
   results.at(-1).retired = true; assert.equal(lab.evaluation().exclusions.retired, 1); results.at(-1).retired = false;
   results.at(-1).totalGames = null; evaluation = lab.evaluation(); assert.equal(evaluation.groups.find(row => row.group === 'juegos').missing, 1);
   store.tennisLab.snapshots[0].markets[0].probability = 99;

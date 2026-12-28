@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { SportsError } from './sports.mjs';
-import { buildTennisReport } from './tennis.mjs';
+import { buildTennisReport, tennisAvailableTime } from './tennis.mjs';
 import { buildTennisMatchMarkets } from './tennis-match-markets.mjs';
 import { TENNIS_VERSION, TENNIS_WINDOWS, playerKey, normalizeTennisIdentities, tennisValues, rates, mean } from './tennis-stats.mjs';
 
@@ -45,7 +45,7 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
   }
   function eligible(c, includeRetired = false) {
     return allMatches(c.season).filter(match => CATEGORIES.includes(match.category) && [1, 2].includes(match.winner) && match.bestOf === c.bestOf && (includeRetired || match.completed !== false && !match.retired) &&
-      Date.parse(match.date) < Date.parse(c.cutoff) && Date.parse(match.availableAfter || match.date) < Date.parse(c.cutoff) &&
+      tennisAvailableTime(match) < Date.parse(c.cutoff) &&
       (c.surface === 'all' || match.surface === c.surface) && (c.category === 'all' || match.category === c.category) &&
       (!c.tournament || match.tournament === c.tournament) && (c.indoor === 'all' || match.indoor === (c.indoor === 'indoor')));
   }
@@ -134,7 +134,8 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
     if (a.player.key === b.player.key) fail('Selecciona dos jugadores distintos.');
     const gamesLine = Number(body.gamesLine ?? (c.bestOf === 5 ? 38.5 : 22.5));
     if (!Number.isFinite(gamesLine) || gamesLine < .5 || gamesLine > 99.5 || gamesLine % 1 !== .5) fail('El total de juegos debe terminar en .5, entre 0.5 y 99.5.');
-    const matches = eligible(c), forecast = buildTennisReport({ ...c, gamesLine, matches, player1: a.player.name, player2: b.player.name });
+    const matches = eligible(c), forecast = buildTennisReport({ ...c, gamesLine, matches, player1: a.player.name, player2: b.player.name,
+      player1Key: a.player.key, player2Key: b.player.key });
     const handicapLine = body.handicapLine === undefined || body.handicapLine === '' ? -2.5 : Number(body.handicapLine);
     let matchMarkets;
     try { matchMarkets = buildTennisMatchMarkets({ a, b, matches, bestOf: c.bestOf, handicapLine, winnerProbability: forecast.markets.find(row => row.id === 'player1-win')?.probability }); }
@@ -195,15 +196,16 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
       Date.parse(snapshot.createdAt) <= Date.parse(snapshot.fixture.date) - 5 * 60000;
   }
   async function prepare(body = {}) {
-    daily(body);
+    const { date } = daily(body);
     const c = config(body), results = [], skipped = [];
-    for (const fixture of fixtures(c).filter(row => row.date > clock() && Date.parse(row.date) <= now().getTime() + 36 * 3600000)) {
+    for (const fixture of fixtures(c).filter(row => row.date > clock() && day(row.date) === date && Date.parse(row.date) <= now().getTime() + 36 * 3600000)) {
       if (read().snapshots.some(row => row.fixture.id === fixture.id)) continue;
       if (!fixture.timeKnown || !fixture.sourceUrl || !Number.isFinite(Date.parse(fixture.registeredAt)) || fixture.registeredAt > clock() || Date.parse(fixture.date) - now().getTime() < 5 * 60000) { skipped.push({ id: fixture.id, reason: 'Hora o fuente no verificada, o menos de cinco minutos antes del inicio.' }); continue; }
       const options = { season: fixture.season, surface: fixture.surface, indoor: fixture.indoor || 'all', category: 'all', tournament: '', bestOf: fixture.bestOf, lookback: 20, cutoff: clock() };
       const scoped = eligible(config(options)), players = identities(scoped), a = players.find(row => row.key === fixture.player1Key), b = players.find(row => row.key === fixture.player2Key);
       if (!a || !b || [a, b].some(player => availability(player.key, options.cutoff)?.status === 'out')) { skipped.push({ id: fixture.id, reason: 'Sin historial o baja reportada.' }); continue; }
-      const report = buildTennisReport({ ...options, matches: scoped, player1: a.name, player2: b.name, gamesLine: fixture.bestOf === 5 ? 38.5 : 22.5 });
+      const report = buildTennisReport({ ...options, matches: scoped, player1: a.name, player2: b.name,
+        player1Key: a.key, player2Key: b.key, gamesLine: fixture.bestOf === 5 ? 38.5 : 22.5 });
       const markets = report.markets.filter(row => row.probability !== null && row.samples.home >= 5 && row.samples.away >= 5).map(row => ({ id: row.id, group: row.group, label: row.label, probability: row.probability, n: row.n }));
       if (!markets.some(row => row.group === 'resultado')) { skipped.push({ id: fixture.id, reason: 'Muestra insuficiente: minimo cinco partidos validos por jugador y diez de contexto.' }); continue; }
       const evidence = { matches: scoped, config: options, availability: [availability(a.key, options.cutoff), availability(b.key, options.cutoff)] }, inputHash = hash(evidence);
@@ -232,13 +234,14 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
   function resolve(snapshot) {
     const { fixture } = snapshot;
     const matches = allMatches(fixture.season).filter(match => match.datePrecision === 'match-date' && match.tournament === fixture.tournament && day(match.date) === day(fixture.date) &&
+      [1, 2].includes(match.winner) &&
       [playerKey(match, 'player1'), playerKey(match, 'player2')].includes(fixture.player1Key) && [playerKey(match, 'player1'), playerKey(match, 'player2')].includes(fixture.player2Key) &&
-      Date.parse(match.availableAfter || match.date) < now().getTime());
+      tennisAvailableTime(match) < now().getTime());
     if (matches.length !== 1) return null;
     return matches[0];
   }
   function evaluation() {
-    const groups = new Map(), exclusions = { invalid: 0, pending: 0, retired: 0, formatChanged: 0, rescheduled: 0 }, errors = [];
+    const groups = new Map(), conditions = new Map(), exclusions = { invalid: 0, pending: 0, retired: 0, formatChanged: 0, rescheduled: 0 }, errors = [];
     for (const snapshot of read().snapshots) {
       if (!snapshotValid(snapshot)) { exclusions.invalid++; continue; }
       const result = resolve(snapshot);
@@ -247,13 +250,28 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
       if (result.retired || result.completed === false) { exclusions.retired++; continue; }
       if (result.bestOf !== snapshot.fixture.bestOf) { exclusions.formatChanged++; continue; }
       if (Number.isFinite(result.totalGames) && Number.isFinite(snapshot.expectedGames)) errors.push(Math.abs(result.totalGames - snapshot.expectedGames));
+      const settled = outcomes(snapshot, result);
+      for (const market of settled) {
+        // One side per event, independent of the observed winner. Separate
+        // thresholds, formats and surfaces so their calibration is auditable.
+        const winner = market.id === 'player1-win' || market.id === 'player2-win';
+        if (winner) {
+          const first = snapshot.fixture.player1Key.localeCompare(snapshot.fixture.player2Key) < 0;
+          if (market.id !== (first ? 'player1-win' : 'player2-win')) continue;
+        } else if (!market.id.includes('-over-')) continue;
+        const label = winner ? 'Ganador' : market.label;
+        const key = `${label} · ${snapshot.fixture.surface} · Mejor de ${snapshot.fixture.bestOf}`;
+        if (!conditions.has(key)) conditions.set(key, []);
+        conditions.get(key).push(market);
+      }
       for (const group of unique(snapshot.markets.map(row => row.group))) {
-        const market = outcomes(snapshot, result).filter(row => row.group === group).sort((a, b) => b.probability - a.probability)[0];
+        const market = settled.filter(row => row.group === group).sort((a, b) => b.probability - a.probability)[0];
         if (!groups.has(group)) groups.set(group, []);
         groups.get(group).push(market);
       }
     }
     return { version: TENNIS_VERSION, snapshots: read().snapshots.length, groups: [...groups].map(([group, rows]) => ({ group, ...metrics(rows) })),
+      byCondition: [...conditions].map(([group, rows]) => ({ group, ...metrics(rows) })),
       exclusions, gamesMAE: mean(errors), gamesN: errors.length, historical: read().evaluations.at(-1) || null };
   }
   function daily(body = {}) {
@@ -274,13 +292,19 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
   async function backtest(body = {}) {
     const c = config(body), matches = eligible(c).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     if (matches.length < 30) fail('Se necesitan al menos treinta resultados para separar historial y validacion.');
-    const split = Math.floor(matches.length * .7), candidates = matches.slice(split).slice(-200), rows = [], pointErrors = [];
+    // Keep simultaneous starts and tournament-week dates together, even at the cap.
+    let split = Math.max(Math.floor(matches.length * .7), matches.length - 200);
+    while (split < matches.length && matches[split - 1].date === matches[split].date) split++;
+    const candidates = matches.slice(split), rows = [], pointErrors = [];
+    if (!candidates.length) fail('No hay un bloque temporal independiente de hasta 200 encuentros.');
     let skipped = 0;
     for (const match of candidates) {
       // Source files put the winner first; calibration needs an outcome-independent side.
       const first = playerKey(match, 'player1').localeCompare(playerKey(match, 'player2')) < 0;
       const report = buildTennisReport({ matches, season: c.season, cutoff: match.date, lookback: c.lookback, surface: c.surface, category: c.category, bestOf: match.bestOf,
-        player1: first ? match.player1 : match.player2, player2: first ? match.player2 : match.player1, gamesLine: match.bestOf === 5 ? 38.5 : 22.5 });
+        player1: first ? match.player1 : match.player2, player2: first ? match.player2 : match.player1,
+        player1Key: playerKey(match, first ? 'player1' : 'player2'), player2Key: playerKey(match, first ? 'player2' : 'player1'),
+        gamesLine: match.bestOf === 5 ? 38.5 : 22.5 });
       const winner = report.markets.find(row => row.id === 'player1-win');
       if (winner?.probability === null || winner?.n < 5) { skipped++; continue; }
       rows.push({ probability: winner.probability, outcome: Number(match.winner === (first ? 1 : 2)) });
@@ -296,7 +320,7 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
 }
 
 function metrics(rows) {
-  const valid = rows.filter(row => row.outcome !== null && Number.isFinite(row.probability)), probabilities = valid.map(row => row.probability / 100);
+  const valid = rows.filter(row => [0, 1].includes(row.outcome) && Number.isFinite(row.probability) && row.probability >= 0 && row.probability <= 100), probabilities = valid.map(row => row.probability / 100);
   const bins = Array.from({ length: 10 }, (_, i) => {
     const sample = valid.filter(row => row.probability >= i * 10 && (i === 9 ? row.probability <= 100 : row.probability < (i + 1) * 10));
     return { from: i * 10, to: (i + 1) * 10, n: sample.length, predicted: mean(sample.map(row => row.probability)), observed: sample.length ? 100 * mean(sample.map(row => row.outcome)) : null,

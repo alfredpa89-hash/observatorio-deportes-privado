@@ -103,6 +103,14 @@ test('manual player research keeps repeated games without match IDs, rejects ref
   assert.throws(() => service.analyze({ league: 'endesa', season: '2024/2025', playerKey: 'unknown' }));
 });
 
+test('a reused event ID cannot assign a player to a different date or team', () => {
+  const { service, saved, rows } = setup();
+  const row = rows.at(-1);
+  row.eventId = 'reused';
+  saved.games.push({ id: 'reused', date: rows[0].date, season: row.season, league: row.league, home: row.team, away: row.opponent, finished: true });
+  const report = service.analyze({ league: row.league, season: row.season, playerKey: row.playerKey });
+  assert.ok(report.history.every(item => item.id !== row.id));
+});
 test('NBA player research excludes preseason, playoffs and Cup final even without a linked team game', () => {
   const rows = ['2024-10-10', '2024-10-25', '2024-12-18', '2025-04-20'].map((date, i) => ({ league: 'nba', season: '2024/2025', date: `${date}T01:00:00Z`, name: 'P',
     playerKey: 'api:1', team: 'A', opponent: 'B', minutes: 20, values: { points: 20 } }));

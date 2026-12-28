@@ -136,6 +136,10 @@ test('future matches and unavailable tournament results cannot change a pre-matc
   const underway = fixture({ id: 'underway', date: '2026-01-28T00:00:00Z', availableAfter: '2026-02-11T00:00:00Z', player2: 'Beta', datePrecision: 'tournament-week' });
   const atCutoff = fixture({ id: 'at-cutoff', date: '2026-01-20T00:00:00Z', availableAfter: '2026-02-01T00:00:00Z', player2: 'Beta' });
   assert.deepEqual(report([...context(), future, underway, atCutoff]).markets, initial.markets);
+  const old = { ...underway, availableAfter: undefined };
+  const impossible = { ...underway, availableAfter: '2026-01-01T00:00:00Z' };
+  assert.deepEqual(report([...context(), old]).markets, initial.markets);
+  assert.deepEqual(report([...context(), impossible]).markets, initial.markets);
   assert.equal(report([...context(), future, underway]).history.h2h.length, 0);
   const futureSeason = fixture({ id: 'future-season', season: '2027', player2: 'Beta' });
   assert.deepEqual(report([...context(), futureSeason]).markets, initial.markets);

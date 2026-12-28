@@ -108,7 +108,7 @@ export function createBasketballPrematch({ read, playerAnalysis, now = () => new
     alerts.push('Calendario y carga parcial de la misma competicion. No se han verificado viajes, otras competiciones, alineaciones ni lesiones fuera de los reportes guardados.');
     if (config.league === 'endesa') alerts.push('Endesa permanece fuera del modelo predictivo de octubre.');
     return { meta: { ...config, competition: RESEARCH_LEAGUES[config.league], home, away, descriptive: true, modelChanged: false,
-      fixture: fixture ? { id: fixture.id, date: fixture.date, source: fixture.source || 'Guardado', fetchedAt: fixture.fetchedAt || null } : null },
+      fixture: fixture ? { id: fixture.id, date: fixture.date, neutralSite: fixture.neutralSite === true, source: fixture.source || 'Guardado', fetchedAt: fixture.fetchedAt || null } : null },
       teams: summaries, alerts,
       scenarios: fixture && config.league !== 'endesa' ? buildBasketballScenarios({ matches: stored.history, ...config,
         home, away, date: fixture.date, neutralSite: fixture.neutralSite }, { line: body.scenarioLine, period: body.scenarioPeriod }) : null,
@@ -170,5 +170,5 @@ export function createBasketballPrematch({ read, playerAnalysis, now = () => new
         .map(game => ({ id: game.id, date: game.date, home: game.home, away: game.away, source: game.source || 'Guardado' })), warnings,
       note: 'FT incluye prorroga; cuartos y descanso conservan sus datos reales y faltantes. La localia se filtra antes de tomar los ultimos partidos. No modifica el modelo de octubre.' };
   }
-  return { catalog, report, teamCatalog, teamReport };
+  return { catalog, report, teamCatalog, teamReport, history: body => data(selection(body)).history };
 }

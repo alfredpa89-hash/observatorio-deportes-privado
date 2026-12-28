@@ -27,6 +27,15 @@ function setup(provider, paid = false) {
 const matchBody = { league: 'euroleague', season: '2026/2027', fixtureId: 'future', lookback: 20, totalLine: 160.5, spreadLine: -3.5, quarterLine: 40.5, halfLine: 80.5, teamTotalLine: 80.5, teamTotalSide: 'home' };
 const playerBody = { ...matchBody, playerKey: 'API-Basketball:10', team: 'Alpha', metric: 'points', line: 20.5 };
 
+test('a neutral fixture uses the same venue in the preview, sealed forecast and reference', async () => {
+  const { service, fixture } = setup();
+  fixture.neutralSite = true;
+  const snapshot = await service.seal(matchBody);
+  assert.equal(snapshot.baseline.probability, 0.5);
+  const ordinary = await setup().service.seal(matchBody);
+  assert.notEqual(snapshot.predictions.ft.margin, ordinary.predictions.ft.margin);
+});
+
 test('data-center availability reaches prematch, daily and new research seals without touching October', async () => {
   const { service, store, frozen } = setup();
   store.contextReports = [{ ...availability, sport: 'basketball', key: 'euroleague', status: 'minutes_limit', minutesLimit: 10,
@@ -275,15 +284,18 @@ test('match forecasts exclude old seasons, separate Endesa, reject duplicate and
 test('future player outcome evaluates only actual participation, keeps metric-specific errors and no duplicate baseline', async () => {
   const { service, store, fixture, setTime } = setup();
   await service.seal(matchBody); await service.seal(playerBody);
+  await service.seal({ ...playerBody, line: 23.5 });
   const finished = { ...fixture, finished: true, homePoints: 90, awayPoints: 82, stats: { home: { firstQuarterPoints: 24, halfTimePoints: 45 }, away: { firstQuarterPoints: 20, halfTimePoints: 42 } } };
   store.basketball.datasets.euroleague['2026/2027'].matches.push(finished);
   store.basketball.players.push({ id: 'actual', matchId: fixture.id, league: 'euroleague', season: fixture.season, date: fixture.date, apiPlayerId: 10, name: 'Player A', team: 'Alpha', minutes: 28, source: 'API-Basketball', values: { points: 25 } });
   setTime('2026-10-13T16:00:00.000Z');
-  const result = service.evaluation('euroleague'); assert.equal(result.completed, 2); assert.equal(result.summary['player-points'].n, 1);
+  const result = service.evaluation('euroleague'); assert.equal(result.completed, 3); assert.equal(result.byCondition['player-points:20.5'].n, 1);
+  assert.equal(result.byCondition['player-points:23.5'].n, 1);
+  assert.equal(result.minutesMae.n, 1);
   assert.equal(result.minutesMae.value, 2); assert.equal(result.individualMae.points.n, 1); assert.equal(result.baseline.n, 1);
   assert.equal(result.summary['team-total-home'].n, 1); assert.ok(result.summary.total.brier >= 0);
   store.basketball.players.at(-1).minutes = 0;
-  assert.equal(service.evaluation('euroleague').summary['player-points'].n, 0); assert.equal(service.evaluation('euroleague').summary['player-points'].missing, 1);
+  assert.equal(service.evaluation('euroleague').byCondition['player-points:20.5'].n, 0); assert.equal(service.evaluation('euroleague').byCondition['player-points:20.5'].missing, 1);
 });
 
 test('profiles honor 5/15 games, historical evaluation is isolated and requires enough data', async () => {

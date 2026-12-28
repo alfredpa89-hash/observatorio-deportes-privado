@@ -63,9 +63,23 @@ const priority = record => record.sourceRefs?.[0]?.leagueKey.startsWith('api:') 
 const validCount = value => typeof value === 'number' && Number.isInteger(value) && value >= 0;
 const paths = ['homeGoals', 'awayGoals', ...['home', 'away'].flatMap(side => ['shots', 'shotsOnTarget', 'corners', 'fouls', 'yellow', 'red', 'offsides'].map(field => `stats.${side}.${field}`)),
   ...['homeGoals', 'awayGoals', 'homeCorners', 'awayCorners'].map(field => `halfTime.${field}`)];
-const at = (row, field) => field.split('.').reduce((value, key) => value?.[key], row);
+const fieldParts = new Map(paths.map(field => [field, field.split('.')]));
+function at(row, field) {
+  let value = row;
+  for (const key of fieldParts.get(field)) value = value?.[key];
+  return value;
+}
 const reference = row => ({ source: row.source || row.sourceRefs[0].leagueKey, ...row.sourceRefs[0] });
 function traceFields(result, records) {
+  if (records.length === 1) {
+    const ref = reference(records[0]);
+    result.fieldSources = {};
+    for (const field of paths) {
+      if (validCount(at(result, field))) result.fieldSources[field] = { ...ref };
+    }
+    result.fieldConflicts = [];
+    return;
+  }
   result.fieldSources = Object.fromEntries(paths.filter(field => validCount(at(result, field))).map(field => {
     const provider = records.find(row => at(row, field) === at(result, field));
     return [field, reference(provider || result)];
@@ -91,10 +105,10 @@ function mergeHalf(result, rows) {
   }
   return half;
 }
-function mergeRecords(records) {
+function mergeRecords(records, matchDay) {
   const buckets = new Map();
   for (const record of records) {
-    const identity = `${record.season}|${day(record.date)}|${norm(record.home)}|${norm(record.away)}`;
+    const identity = `${record.season}|${matchDay(record.date)}|${norm(record.home)}|${norm(record.away)}`;
     if (!buckets.has(identity)) buckets.set(identity, []);
     buckets.get(identity).push(record);
   }
@@ -146,6 +160,11 @@ function mergeRecords(records) {
 
 export function combineFootballHistory(store, now = new Date().toISOString()) {
   const groups = new Map(), mapping = new Map();
+  const localDays = new Map();
+  const matchDay = date => {
+    if (!localDays.has(date)) localDays.set(date, day(date));
+    return localDays.get(date);
+  };
   for (const league of Object.values(store.leagues || {})) {
     const found = league.source === 'FootyStats' ? definitions[footystatsDefinitions.indexOf(league.key.replace('footystats:', ''))] :
       definitions.find(([country, , names]) => country === league.country && names.some(name => norm(name) === norm(league.name)));
@@ -154,6 +173,15 @@ export function combineFootballHistory(store, now = new Date().toISOString()) {
     groups.get(groupKey).members.push(league); mapping.set(league.key, groupKey);
   }
   const leagues = {}, matches = [], playerLogs = [];
+  const rowsByGroup = new Map(), logsByGroup = new Map();
+  function index(collection, record) {
+    const group = mapping.get(record.leagueKey);
+    if (!group) return;
+    if (!collection.has(group)) collection.set(group, []);
+    collection.get(group).push(record);
+  }
+  for (const record of store.matches || []) index(rowsByGroup, record);
+  for (const record of store.playerLogs || []) if (record.sport === 'football') index(logsByGroup, record);
   for (const group of groups.values()) {
     const names = new Map();
     const club = name => {
@@ -165,8 +193,8 @@ export function combineFootballHistory(store, now = new Date().toISOString()) {
     const project = record => ({ ...record, id: record.leagueKey === group.key ? record.id : `${record.leagueKey}|${record.id}`,
       leagueKey: group.key, season: seasonLabel(record.season, group.split), home: club(record.home), away: club(record.away),
       sourceRefs: [{ leagueKey: record.leagueKey, season: record.season, id: record.id }] });
-    const rows = (store.matches || []).filter(row => sourceKeys.includes(row.leagueKey));
-    const combined = mergeRecords(rows.map(project)); matches.push(...combined.records);
+    const rows = rowsByGroup.get(group.key) || [];
+    const combined = mergeRecords(rows.map(project), matchDay); matches.push(...combined.records);
     const seasons = [...new Set(group.members.flatMap(league => league.seasons || []).map(season => seasonLabel(season, group.split)))].sort().reverse();
     const sourceSeasons = {}, teamsBySeason = {}, fixturesBySeason = {}, coverageBySeason = {};
     for (const season of seasons) {
@@ -175,8 +203,8 @@ export function combineFootballHistory(store, now = new Date().toISOString()) {
       const fixtures = sourceSeasons[season].flatMap(({ leagueKey, season: rawSeason }) => [
         ...(store.leagues[leagueKey].fixturesBySeason?.[rawSeason] || []), ...(store.leagues[leagueKey].manualFixturesBySeason?.[rawSeason] || []),
       ]).map(project);
-      const finished = new Set(combined.records.filter(row => row.season === season).map(row => `${day(row.date)}|${norm(row.home)}|${norm(row.away)}`));
-      fixturesBySeason[season] = mergeRecords(fixtures.filter(row => !finished.has(`${day(row.date)}|${norm(row.home)}|${norm(row.away)}`))).records;
+      const finished = new Set(combined.records.filter(row => row.season === season).map(row => `${matchDay(row.date)}|${norm(row.home)}|${norm(row.away)}`));
+      fixturesBySeason[season] = mergeRecords(fixtures.filter(row => !finished.has(`${matchDay(row.date)}|${norm(row.home)}|${norm(row.away)}`)), matchDay).records;
       const apiSource = sourceSeasons[season].find(ref => store.leagues[ref.leagueKey].source === 'api-football');
       coverageBySeason[season] = apiSource ? store.leagues[apiSource.leagueKey].coverageBySeason?.[apiSource.season] ?? null : null;
     }
@@ -191,7 +219,7 @@ export function combineFootballHistory(store, now = new Date().toISOString()) {
     leagues[group.key] = { ...group.members[0], key: group.key, name: group.name, source: 'combined', sourceKeys, sources, sourceSeasons,
       seasons, teamsBySeason, fixturesBySeason, manualFixturesBySeason: {}, coverageBySeason, coverageNote,
       firstResult: dated[0] || null, lastResult: dated.at(-1) || null, duplicateCount: combined.duplicateCount, conflicts: combined.conflicts, supplemented };
-    for (const row of (store.playerLogs || []).filter(row => row.sport === 'football' && sourceKeys.includes(row.leagueKey))) {
+    for (const row of logsByGroup.get(group.key) || []) {
       playerLogs.push({ ...row, leagueKey: group.key, season: seasonLabel(row.season, group.split), team: club(row.team), opponent: club(row.opponent) });
     }
   }

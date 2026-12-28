@@ -1,4 +1,4 @@
-import { serviceStats } from './tennis-stats.mjs';
+import { serviceStats, playerKey } from './tennis-stats.mjs';
 const DAY = 86_400_000;
 const MIN_PLAYER_MATCHES = 3;
 const MIN_CONTEXT_MATCHES = 10;
@@ -20,6 +20,18 @@ export const TENNIS_SOURCE = {
   dateNote: 'La fuente documenta tourney_date como semana del torneo. Se aplica un margen conservador de 14 dias en Grand Slam/Masters y 8 dias en otros torneos; no es un calendario exacto de partidos.',
   csvTemplate: 'date,tournament,category,surface,player1,player2,winner,best_of,score',
 };
+
+export function tennisAvailableTime(match) {
+  const start = Date.parse(match.date);
+  if (!Number.isFinite(start)) return NaN;
+  const explicit = match.availableAfter ?? match.finishedAt;
+  if (explicit != null) {
+    const end = Date.parse(explicit);
+    return end >= start ? end : NaN;
+  }
+  if (match.datePrecision === 'tournament-week') return start + (['grand-slam', 'masters-1000'].includes(match.category) ? 14 : 8) * DAY;
+  return start + (match.timeKnown === true ? 6 * 3600000 : DAY);
+}
 
 function key(value) {
   return String(value ?? '').trim().toLocaleLowerCase('es');
@@ -229,11 +241,11 @@ function mean(values) {
 }
 
 function won(match, player) {
-  return key(match[match.winner === 1 ? 'player1' : 'player2']) === key(player);
+  return playerKey(match, match.winner === 1 ? 'player1' : 'player2') === player;
 }
 
 function includesPlayer(match, player) {
-  return key(match.player1) === key(player) || key(match.player2) === key(player);
+  return playerKey(match, 'player1') === player || playerKey(match, 'player2') === player;
 }
 
 function observed(history, predicate) {
@@ -259,7 +271,7 @@ function market({ id, group, label, probability, homeObserved, awayObserved, con
 
 function eloRatings(matches) {
   const ratings = new Map();
-  const get = player => ratings.get(key(player)) ?? 1500;
+  const get = player => ratings.get(player) ?? 1500;
   const batches = new Map();
   for (const match of matches) {
     const batch = match.availableAfter || match.date;
@@ -270,8 +282,8 @@ function eloRatings(matches) {
   for (const [, batch] of [...batches].sort(([a], [b]) => a.localeCompare(b))) {
     const changes = new Map();
     for (const match of batch) {
-      const first = key(match.player1);
-      const second = key(match.player2);
+      const first = playerKey(match, 'player1');
+      const second = playerKey(match, 'player2');
       const expected = 1 / (1 + 10 ** ((get(second) - get(first)) / 400));
       const change = 24 * ((match.winner === 1 ? 1 : 0) - expected);
       changes.set(first, (changes.get(first) ?? 0) + change);
@@ -285,16 +297,16 @@ function eloRatings(matches) {
 function historyFor(matches, player, lookback) {
   return matches.filter(match => includesPlayer(match, player))
     .sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)).slice(0, lookback)
-    .map(match => ({ ...match, opponent: key(match.player1) === key(player) ? match.player2 : match.player1,
+    .map(match => ({ ...match, opponent: playerKey(match, 'player1') === player ? match.player2 : match.player1,
       won: won(match, player), result: won(match, player) ? 'W' : 'L' }));
 }
 
-function summaryFor(history, player, ratings, bestOf) {
+function summaryFor(history, player, ratings, bestOf, name) {
   const wins = history.filter(match => won(match, player)).length;
-  const stats = name => history.map(match => match.stats?.[key(match.player1) === key(player) ? 'player1' : 'player2']?.[name] ?? null);
+  const stats = field => history.map(match => match.stats?.[playerKey(match, 'player1') === player ? 'player1' : 'player2']?.[field] ?? null);
   const compatible = history.filter(match => match.bestOf === bestOf);
   return {
-    team: player, player, n: history.length, wins, losses: history.length - wins,
+    team: name, player: name, n: history.length, wins, losses: history.length - wins,
     winRate: history.length ? percentage(wins / history.length) : null,
     rating: history.length ? round(ratings.get(player)) : null,
     averages: {
@@ -304,10 +316,10 @@ function summaryFor(history, player, ratings, bestOf) {
   };
 }
 
-export function buildTennisReport({ matches = [], season, player1, player2, lookback = 10,
+export function buildTennisReport({ matches = [], season, player1, player2, player1Key, player2Key, lookback = 10,
   cutoff = new Date().toISOString(), surface = 'all', category = 'all', tournament = null,
   gamesLine = 22.5, bestOf = 3 } = {}) {
-  if (!player1 || !player2 || key(player1) === key(player2)) throw new Error('Elige dos jugadores distintos.');
+  if (!player1 || !player2) throw new Error('Elige dos jugadores distintos.');
   const cutoffDate = new Date(cutoff);
   if (!Number.isFinite(cutoffDate.getTime())) throw new Error('Fecha de corte de tenis invalida.');
   const depth = Number(lookback);
@@ -324,7 +336,7 @@ export function buildTennisReport({ matches = [], season, player1, player2, look
   const ids = new Set();
   for (const match of matches) {
     const date = Date.parse(match.date);
-    const availableAfter = Date.parse(match.availableAfter || match.date);
+    const availableAfter = tennisAvailableTime(match);
     if (!Number.isFinite(date) || !Number.isFinite(availableAfter) || date >= cutoffDate.getTime() || availableAfter >= cutoffDate.getTime() ||
       match.completed === false || match.retired || ![1, 2].includes(match.winner) || !CATEGORIES.includes(match.category)) continue;
     if (targetSeason !== null && (!Number.isInteger(Number(match.season)) || Number(match.season) > targetSeason)) continue;
@@ -334,32 +346,46 @@ export function buildTennisReport({ matches = [], season, player1, player2, look
     const id = match.id || `${match.date}:${match.tournament}:${key(match.player1)}:${key(match.player2)}`;
     if (ids.has(id)) continue;
     ids.add(id);
-    eligible.push({ ...match, id });
+    eligible.push({ ...match, id, availableAfter: new Date(availableAfter).toISOString() });
   }
+  function resolvePlayer(name, nativeKey) {
+    if (nativeKey) return nativeKey;
+    const keys = new Set();
+    for (const match of eligible) {
+      for (const side of ['player1', 'player2']) {
+        if (key(match[side]) === key(name)) keys.add(playerKey(match, side));
+      }
+    }
+    if (keys.size > 1) throw new Error('Nombre ambiguo. Selecciona el jugador por su identificador ATP.');
+    return keys.values().next().value ?? `name:${key(name)}`;
+  }
+  const firstKey = resolvePlayer(player1, player1Key);
+  const secondKey = resolvePlayer(player2, player2Key);
+  if (firstKey === secondKey) throw new Error('Elige dos jugadores distintos.');
   const ratings = eloRatings(eligible);
-  const homeHistory = historyFor(eligible, player1, depth);
-  const awayHistory = historyFor(eligible, player2, depth);
-  const homeSummary = summaryFor(homeHistory, player1, ratings, format);
-  const awaySummary = summaryFor(awayHistory, player2, ratings, format);
+  const homeHistory = historyFor(eligible, firstKey, depth);
+  const awayHistory = historyFor(eligible, secondKey, depth);
+  const homeSummary = summaryFor(homeHistory, firstKey, ratings, format, player1);
+  const awaySummary = summaryFor(awayHistory, secondKey, ratings, format, player2);
   const formAdjustment = (history, player) => {
     if (!history.length) return 0;
     const residual = mean(history.map(match => {
-      const opponent = key(match.player1) === key(player) ? match.player2 : match.player1;
+      const opponent = playerKey(match, 'player1') === player ? playerKey(match, 'player2') : playerKey(match, 'player1');
       const expected = 1 / (1 + 10 ** ((ratings.get(opponent) - ratings.get(player)) / 400));
       return (won(match, player) ? 1 : 0) - expected;
     }));
     return 80 * residual * history.length / (history.length + 8);
   };
-  const rating1 = ratings.get(player1) + formAdjustment(homeHistory, player1);
-  const rating2 = ratings.get(player2) + formAdjustment(awayHistory, player2);
+  const rating1 = ratings.get(firstKey) + formAdjustment(homeHistory, firstKey);
+  const rating2 = ratings.get(secondKey) + formAdjustment(awayHistory, secondKey);
   const winnerProbability = 1 / (1 + 10 ** ((rating2 - rating1) / 400));
   const markets = [];
   for (const [index, player] of [player1, player2].entries()) {
     markets.push(market({
       id: `player${index + 1}-win`, group: 'resultado', label: `Gana ${player}`,
       probability: index === 0 ? winnerProbability : 1 - winnerProbability,
-      homeObserved: observed(homeHistory, match => index === 0 ? won(match, player1) : !won(match, player1)),
-      awayObserved: observed(awayHistory, match => index === 1 ? won(match, player2) : !won(match, player2)),
+      homeObserved: observed(homeHistory, match => index === 0 ? won(match, firstKey) : !won(match, firstKey)),
+      awayObserved: observed(awayHistory, match => index === 1 ? won(match, secondKey) : !won(match, secondKey)),
       contextN: eligible.length, method: 'Elo experimental con ajuste de forma; sin ventaja de localia.',
     }));
   }
@@ -400,7 +426,7 @@ export function buildTennisReport({ matches = [], season, player1, player2, look
       method: 'Elo experimental K=24, actualizacion por fecha disponible y ajuste limitado de forma reciente.' },
     summary: { home: homeSummary, away: awaySummary },
     history: { home: homeHistory, away: awayHistory,
-      h2h: historyFor(eligible.filter(match => includesPlayer(match, player1) && includesPlayer(match, player2)), player1, depth) },
+      h2h: historyFor(eligible.filter(match => includesPlayer(match, firstKey) && includesPlayer(match, secondKey)), firstKey, depth) },
     markets,
     quality: { status: markets.every(item => item.probability === null) ? 'unavailable' : 'exploratory', messages },
   };

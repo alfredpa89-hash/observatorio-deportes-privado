@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -22,7 +22,9 @@ test('count markets flow through CSV, reports, lists and legacy API enrichment',
   });
   await writeFile(path.join(directory, 'state.json'), JSON.stringify({ version: 1,
     leagues: { 'api:99': league('api:99', true), 'api:98': league('api:98', false) },
-    matches: [...legacy('api:99'), ...legacy('api:98')], cache: {},
+    matches: [...legacy('api:99'), ...legacy('api:98')], cache: {
+      '/fixtures?ids=12-11-10-9-8-7-6-5-4-3': { plan: 'Pro', savedAt: Date.now(), data: [] },
+    },
   }));
   let calls = 0;
   globalThis.fetch = async (input, options) => {
@@ -59,6 +61,11 @@ test('count markets flow through CSV, reports, lists and legacy API enrichment',
     const args = { season: 2026, home: 'Norte', away: 'Sur', cutoff: '2026-10-01T00:00:00Z', lookback: 10 };
     const find = (report, id) => report.markets.find(market => market.id === id);
     await post('/api/key', { key: 'isolated-test-key' });
+    const incomplete = await post('/api/report', { ...args, leagueKey: 'api:99' });
+    assert.match(incomplete.meta.providerWarning, /incompletos/);
+    assert.equal(find(incomplete, 'offsides-over-2.5').probability, null);
+    const disk = JSON.parse(await readFile(path.join(directory, 'state.json'), 'utf8'));
+    assert.equal(disk.cache['/fixtures?ids=12-11-10-9-8-7-6-5-4-3'], undefined);
     const first = await post('/api/report', { ...args, leagueKey: 'api:99' });
     assert.equal(calls, 1);
     assert.notEqual(find(first, 'offsides-over-2.5').probability, null);
@@ -75,7 +82,9 @@ test('count markets flow through CSV, reports, lists and legacy API enrichment',
     const csv = [
       'date,time,home,away,home_goals,away_goals,home_offsides,away_offsides,home_red,away_red',
       ...Array.from({ length: 20 }, (_, index) => `2026-09-${String(index + 1).padStart(2, '0')},18:00,Norte,Sur,2,1,${index % 4},1,${index % 3},0`),
-      '2026-12-01,18:00,Norte,Sur,,,,,,',
+      // Import only accepts future fixtures, even when the report uses a historical cutoff.
+      `${new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)},18:00,Norte,Sur,,,,,,`,
+      '2099-12-01,18:00,Norte,Sur,1,,,,,',
     ].join('\n');
     const imported = await post('/api/import', { csv, leagueName: 'Conteos CSV', season: 2026 });
     assert.equal(imported.imported, 20);

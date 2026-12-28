@@ -1,9 +1,30 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+test('malformed and incompatible local histories fail closed without overwriting bytes', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'observatorio-integrity-'));
+  const previous = { port: process.env.PORT, directory: process.env.OBSERVATORIO_DATA_DIR };
+  t.after(async () => {
+    if (previous.port === undefined) delete process.env.PORT;
+    else process.env.PORT = previous.port;
+    if (previous.directory === undefined) delete process.env.OBSERVATORIO_DATA_DIR;
+    else process.env.OBSERVATORIO_DATA_DIR = previous.directory;
+    await rm(directory, { recursive: true, force: true });
+  });
+  process.env.PORT = '0';
+  process.env.OBSERVATORIO_DATA_DIR = directory;
+  const { startServer } = await import('./server.mjs?invalid-history');
+  const file = path.join(directory, 'state.json');
+  for (const bytes of [Buffer.alloc(128), Buffer.from('{"version":2}')]) {
+    await writeFile(file, bytes);
+    await assert.rejects(startServer(), /interpretar el historial|formato incompatible/);
+    assert.deepEqual(await readFile(file), bytes);
+  }
+});
 
 test('HTTP routes keep data isolated, honor cutoff, and list cached fixtures', async t => {
   // Keep the fixed fixture calendar in the future independently of the run date.

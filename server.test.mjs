@@ -38,6 +38,16 @@ test('normalizes API-Football fixture detail without inventing absent fields', (
   assert.deepEqual(match.halfTime, { homeGoals: 0, awayGoals: 0, homeCorners: null, awayCorners: null });
 });
 
+test('API detail rejects another league and cannot assign a mismatched team by name', () => {
+  const fixture = {
+    fixture: { id: 1, date: '2026-08-09T20:00:00Z', status: { short: 'FT' } },
+    league: { id: 20, season: 2026 }, goals: { home: 2, away: 1 },
+    teams: { home: { id: 1, name: 'Norte' }, away: { id: 2, name: 'Sur' } },
+    statistics: [{ team: { id: 3, name: 'Norte' }, statistics: [{ type: 'Corner Kicks', value: 8 }] }],
+  };
+  assert.equal(normalizeFixture(fixture, 'api:10'), null);
+  assert.equal(normalizeFixture(fixture, 'api:20').stats.home.corners, null);
+});
 test('imports offsides and reds from CSV without replacing missing fields with zeros', () => {
   const csv = [
     'date,home,away,home_goals,away_goals,home_offsides,away_offsides,home_red,away_red',

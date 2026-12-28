@@ -19,15 +19,33 @@ export function createBasketballPlayerAnalysis({ read, now = () => new Date() })
     return { league, season, lookback, time, cutoff: new Date(time).toISOString(), venue, team: String(body.team || '') };
   }
   function records(config) {
-    const saved = read(), games = saved.games.filter(game => game.league === config.league && !game.preseason && !game.referenceOnly);
+    const saved = read(), games = saved.games.filter(game => game.league === config.league);
+    const byId = new Map(), byTime = new Map();
+    for (const game of games) {
+      const id = String(game.id), time = Date.parse(game.date);
+      if (game.id != null) {
+        if (!byId.has(id)) byId.set(id, []);
+        byId.get(id).push(game);
+      }
+      if (!byTime.has(time)) byTime.set(time, []);
+      byTime.get(time).push(game);
+    }
     const rows = saved.players.filter(row => row.league === config.league && row.season <= config.season && row.date && !row.preseason && !row.referenceOnly &&
       (config.league !== 'nba' || eligibleNba(row.date, row.season, row.phase || 'Regular Season')) && availableTime(row) < config.time);
     const dedup = new Map();
     for (const row of normalizeLegacyShooting(rows)) {
-      const game = games.find(game => game.id === row.matchId) || games.find(game => game.date === row.date && [game.home, game.away].includes(row.team) && [game.home, game.away].includes(row.opponent));
-      if (game && (!game.finished || game.preseason)) continue;
+      const id = row.matchId ?? row.eventId, time = Date.parse(row.date);
+      const direct = id == null ? [] : byId.get(String(id)) || [];
+      const candidates = direct.length ? direct : byTime.get(time) || [];
+      const related = candidates.filter(game => [game.home, game.away].includes(row.team) &&
+        (row.opponent ? row.opponent === (row.team === game.home ? game.away : game.home) : direct.length > 0));
+      if (related.length > 1 || direct.length && !related.length) continue;
+      const game = related[0];
+      if (game && (!game.finished || game.preseason || game.referenceOnly || game.season !== row.season ||
+        Date.parse(game.date) !== time || !(availableTime(game) < config.time))) continue;
+      if (game && row.venue && row.venue !== (game.home === row.team ? 'home' : 'away')) continue;
       const venue = ['home', 'away'].includes(row.venue) ? row.venue : game ? game.home === row.team ? 'home' : 'away' : null;
-      const playerKey = identity(row), key = `${playerKey}:${row.team}:${game?.id || row.matchId || `${row.date}:${row.opponent || ''}`}`;
+      const playerKey = identity(row), key = `${playerKey}:${row.team}:${game?.id || row.matchId || row.eventId || `${row.date}:${row.opponent || ''}`}`;
       dedup.set(key, { ...row, playerKey, venue, values: playerValues(row) });
     }
     return [...dedup.values()].sort((a, b) => b.date.localeCompare(a.date));

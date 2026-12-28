@@ -17,6 +17,8 @@ test('odds distinguish implied, no-vig, fair and expected return; absent probabi
 test('decision uses historical counts, exact line quotes and player participation without leakage',()=>{
   const {api,data}=setup(),before=structuredClone(data);const result=api.analyze(body);assert.ok(Number.isFinite(result.market.probability));assert.equal(result.market.observed.home.n,20);assert.equal(result.status,'esperar-confirmacion');assert.deepEqual(data,before);
   assert.throws(()=>api.analyze({...body,quote:{marketKey:'wrong'}}),/otra condicion/);
+  assert.equal(result.distribution.n,20);
+  assert.throws(()=>api.analyze({...body,quote:{marketKey:result.marketKey,drawOdds:3}}),/dos cuotas/);
   const p=api.analyze({...body,spec:{type:'player',playerKey:'p1',metric:'pra',direction:'over',line:30.5}});assert.equal(p.projection.average,31);assert.equal(p.market.observed.player.hits,20);assert.equal(p.projection.status,'unknown');
   data.availability.push({league:'nba',playerKey:'p1',team:'A',status:'out',publishedAt:'2026-10-28T17:00:00Z',recordedAt:'2026-10-28T17:00:00Z',expiresAt:'2026-10-29T01:00:00Z'});assert.equal(api.analyze({...body,spec:p.market.spec}).market.probability,null);
 });
@@ -30,6 +32,34 @@ test('manual snapshots are idempotent, prestart only, integrity checked, settled
 test('repeated complementary markets count once; altered schedule voids rather than re-forecasts',async()=>{
   const {api,data}=setup();await api.seal({...body,idempotencyKey:'first-key'});await api.seal({...body,spec:{...body.spec,direction:'under'},idempotencyKey:'second-key'});assert.equal(api.journal().records.filter(r=>r.duplicate).length,1);
   data.games.at(-1).date='2026-10-30T00:00:00Z';assert.ok(api.journal().records.every(r=>r.state==='anulado'));
+});
+test('a selected under retains its hit rate while calibration counts the canonical over',async()=>{
+  const {api,data}=setup();
+  await api.seal({...body,spec:{...body.spec,direction:'under'},idempotencyKey:'under-test'});
+  Object.assign(data.games.at(-1),{finished:true,status:'FT',homePoints:110,awayPoints:100});
+  const score=api.journal().byCondition['total-ft:220.5'];
+  assert.equal(score.hitRate,100);
+  assert.equal(score.bins.find(row=>row.n).observed,0);
+});
+test('a reference-only game cannot enter a decision or its frozen inputs',async()=>{
+  const {api,data,store}=setup();
+  const before=api.analyze(body);
+  data.games.push({...data.games[0],id:'excluded',date:'2026-10-25T00:00:00Z',homePoints:200,referenceOnly:true});
+  assert.equal(api.analyze(body).market.probability,before.market.probability);
+  await api.seal({...body,idempotencyKey:'reference-only'});
+  assert.ok(Object.values(store.basketballAnalysis.contexts)[0].every(row=>row.id!=='excluded'));
+});
+test('a draw in the first quarter is distinct from either team winning',async()=>{
+  const {api,data}=setup();
+  for(const side of ['home','draw','away']) {
+    await api.seal({...body,spec:{type:'winner',period:'q1',side},idempotencyKey:'quarter-'+side});
+  }
+  Object.assign(data.games.at(-1),{finished:true,status:'FT',homePoints:120,awayPoints:110,
+    stats:{home:{firstQuarterPoints:25},away:{firstQuarterPoints:25}}});
+  const journal=api.journal();
+  assert.equal(journal.records.filter(r=>r.duplicate).length,0);
+  assert.equal(journal.byCondition['winner-q1:draw'].hitRate,100);
+  assert.equal(journal.byCondition['winner-q1:home'].hitRate,0);
 });
 test('a reported minute ceiling can lower a projection, never raise the player role',()=>{
  const {api,data}=setup(),spec={type:'player',playerKey:'p1',metric:'points',direction:'over',line:20.5};

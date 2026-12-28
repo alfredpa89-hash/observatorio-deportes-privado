@@ -1,9 +1,9 @@
 import { createHash,randomUUID } from 'node:crypto';
 import { SportsError } from './sports.mjs';
-import { forecastPlayer,marketOutcome,priorGames,MODEL_VERSION } from './basketball-model.mjs';
+import { forecastPlayer,marketOutcome,MODEL_VERSION,HISTORY_RULE } from './basketball-model.mjs';
 import { buildBasketballScenarios } from './basketball-scenarios.mjs';
 import { basketballEvidence,basketballTeamEvidence,basketballPeriodPair } from './public/basketball-evidence.js';
-import { evaluate } from './basketball-evaluation.mjs';
+import { evaluate, resultResolver, conditionSummary } from './basketball-evaluation.mjs';
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
 const fail=message=>{throw new SportsError(400,message);};
@@ -57,7 +57,8 @@ export function createBasketballAnalysis({getStore,persist,read,prematch,playerA
     } else {
       if(!['total','winner','spread'].includes(spec.type)||!['ft','q1','ht'].includes(spec.period)) fail('Condicion de equipo no valida.');
       if(spec.type==='spread'&&spec.period!=='ft') fail('Handicap disponible para partido completo.');
-      const options={matches:stored.games,...config,home:report.meta.home,away:report.meta.away,date:fixture.date};
+      // Use the same eligible games as the preview, including the exclusion of reference-only and exhibition games.
+      const options={matches:prematch.history(config),...config,home:report.meta.home,away:report.meta.away,date:fixture.date,neutralSite:fixture.neutralSite};
       if(spec.type==='spread') options.spreadLine=spec.side==='away'?-Number(spec.line):Number(spec.line);
       const scenarios=buildBasketballScenarios(options,spec.type==='total'?{line:spec.line,period:spec.period}:{});
       market=scenarios.markets.find(row=>row.spec.type===spec.type&&row.spec.period===spec.period&&
@@ -69,7 +70,9 @@ export function createBasketballAnalysis({getStore,persist,read,prematch,playerA
     }
     const marketKey=hash({fixtureId:fixture.id,...spec});
     if(body.quote&&body.quote.marketKey!==marketKey) fail('La cuota pertenece a otra condicion. Vuelve a introducirla para esta linea y periodo.');
-    if(body.quote&&spec.type==='winner'&&spec.period!=='ft'&&!body.quote.drawOdds&&body.quote.oppositeOdds) fail('El ganador de este periodo tiene tres opciones: incluye tambien la cuota del empate.');
+    const threeWay=spec.type==='winner'&&spec.period!=='ft';
+    if(body.quote&&threeWay&&!body.quote.drawOdds&&body.quote.oppositeOdds) fail('Incluye las tres cuotas del periodo para calcular la probabilidad sin margen.');
+    if(!threeWay&&body.quote?.drawOdds) fail('Esta condicion solo admite dos cuotas.');
     const quote=body.quote?compareOdds(market.probability,market.pushProbability,body.quote,cutoff):null;
     if(quote&&Date.parse(quote.quotedAt)>=Date.parse(fixture.date)) fail('La cuota debe ser anterior al inicio.');
     const missing=!finite(market.probability)||evidence.level>=3||evidence.n<10;
@@ -77,7 +80,8 @@ export function createBasketballAnalysis({getStore,persist,read,prematch,playerA
     if(!quote) reasons.push('Falta una cuota para la misma condicion.');else if(quote.stale) reasons.push('La cuota anotada tiene mas de 30 minutos.');
     if(!market.calibrated) reasons.push('Modelo experimental sin calibracion suficiente para esta linea.');
     const status=missing?'datos-insuficientes':reasons.length?'esperar-confirmacion':quote?.theoreticalEV<=0?'sin-ventaja-estimada':'analizable';
-    const values=spec.type==='player'?history.map(row=>row.values?.[spec.metric]):[...history.home,...history.away].map(row=>basketballPeriodPair(row,spec.period)).filter(pair=>pair.every(finite)).map(pair=>pair[0]+pair[1]);
+    const games=spec.type==='player'?[]:[...new Map([...history.home,...history.away].map(game=>[game.id,game])).values()];
+    const values=spec.type==='player'?history.map(row=>row.values?.[spec.metric]):games.map(row=>basketballPeriodPair(row,spec.period)).filter(pair=>pair.every(finite)).map(pair=>pair[0]+pair[1]);
     return {cutoff,fixture:{...fixture,home:report.meta.home,away:report.meta.away,season:config.season},league:'nba',lookback:config.lookback,marketKey,market,evidence,quote,projection,
       distribution:summary(values),status,reasons:[...new Set([...reasons,...evidence.reasons])],
       availability:report.teams.flatMap(team=>team.availability),playerRecords,
@@ -88,12 +92,12 @@ export function createBasketballAnalysis({getStore,persist,read,prematch,playerA
     const requestHash=hash({...body,idempotencyKey:undefined}),existing=data().snapshots.find(row=>row.idempotencyKey===key);
     if(existing) {if(existing.requestHash!==requestHash) throw new SportsError(409,'Ese guardado corresponde a otra seleccion.');return {id:existing.id,existing:true};}
     const analysis=analyze(body);if(!finite(analysis.market.probability)) fail('No hay probabilidad utilizable para sellar.');
-    const context=priorGames(read().games,analysis.cutoff,'nba').filter(row=>row.season<=analysis.fixture.season).slice(-800),contextHash=hash(context);
+    const context=prematch.history(analysis).slice(-800),contextHash=hash(context);
     if(data().snapshots.length>=300) fail('Archivo de simulaciones completo; exporta y revisa el almacenamiento antes de ampliar.');
     const inputs={contextHash,players:analysis.playerRecords,availability:analysis.availability};
     const snapshot={id:randomUUID(),idempotencyKey:key,requestHash,createdAt:analysis.cutoff,fixture:analysis.fixture,spec:analysis.market.spec,
       label:analysis.market.label,probability:analysis.market.probability,pushProbability:analysis.market.pushProbability||0,quote:analysis.quote,marketKey:analysis.marketKey,version:MODEL_VERSION,lookback:analysis.lookback,
-      status:analysis.status,evidence:analysis.evidence,inputs,inputHash:hash(inputs)};
+      status:analysis.status,historyRule:HISTORY_RULE,evidence:analysis.evidence,inputs,inputHash:hash(inputs)};
     snapshot.integrity=hash(snapshot);const archive=writable();
     const extra=(archive.contexts[contextHash]?0:Buffer.byteLength(JSON.stringify(context)))+Buffer.byteLength(JSON.stringify(snapshot));
     if(Buffer.byteLength(JSON.stringify(archive))+extra>12*1024*1024) fail('Limite de archivo alcanzado; exporta y revisa el almacenamiento antes de ampliarlo.');
@@ -101,23 +105,41 @@ export function createBasketballAnalysis({getStore,persist,read,prematch,playerA
   }
   function valid(snapshot) {try {const {integrity,...value}=snapshot;return integrity===hash(value)&&snapshot.inputHash===hash(snapshot.inputs)&&hash(data().contexts[snapshot.inputs.contextHash])===snapshot.inputs.contextHash;}catch{return false;}}
   function journal() {
-    const stored=read(),seen=new Set(),records=data().snapshots.map(snapshot=>{
-      const game=stored.games.find(game=>game.league==='nba'&&game.id===snapshot.fixture.id);
+    const stored=read(),seen=new Set(),resolve=resultResolver(stored.games.filter(game=>game.league==='nba'));
+    const records=data().snapshots.map(snapshot=>{
+      const {game,status}=resolve(snapshot);
       let outcome=null,state='pendiente';
       if(!valid(snapshot)) state='integridad-invalida';
-      else if(game&&(Date.parse(game.date)!==Date.parse(snapshot.fixture.date)||/postpon|cancel|PST|CANC/i.test(game.status||''))) state='anulado';
+      else if(status==='ambiguous') state='identidad-ambigua';
+      else if(status==='rescheduled'||stored.games.some(row=>row.league==='nba'&&row.id===snapshot.fixture.id&&/postpon|cancel|PST|CANC/i.test(row.status||''))) state='anulado';
       else if(game?.finished) {outcome=marketOutcome({spec:snapshot.spec},game,stored.players.filter(row=>snapshot.spec.type!=='player'||row.playerKey===snapshot.spec.playerKey));state=outcome===null?'sin-resultado-individual':outcome==='push'?'devolucion':outcome===1?'cumplido':'no-cumplido';}
       const unitProfit=snapshot.quote&&outcome!==null?(outcome==='push'?0:outcome===1?snapshot.quote.odds-1:-1):null;
-      const grouping=hash({fixture:snapshot.fixture.id,type:snapshot.spec.type,period:snapshot.spec.period,line:snapshot.spec.type==='spread'&&snapshot.spec.side==='away'?-snapshot.spec.line:snapshot.spec.line,player:snapshot.spec.playerKey,metric:snapshot.spec.metric});
-      const duplicate=seen.has(grouping);seen.add(grouping);
+      const {spec}=snapshot;
+      const threeWay=spec.type==='winner'&&spec.period!=='ft';
+      const grouping=hash({fixture:snapshot.fixture.id,type:spec.type,period:spec.period,side:threeWay?spec.side:null,
+        line:spec.type==='spread'&&spec.side==='away'?-spec.line:spec.line,player:spec.playerKey,metric:spec.metric});
+      const duplicate=seen.has(grouping);
+      if (state !== 'integridad-invalida' && state !== 'anulado' && state !== 'identidad-ambigua') seen.add(grouping);
       const observation=(data().observations||[]).filter(row=>row.id===snapshot.id).sort((a,b)=>a.quotedAt.localeCompare(b.quotedAt)).at(-1);
       return {...snapshot,inputs:undefined,state,outcome,duplicate,unitProfit:round(unitProfit),lastRecordedOdds:observation||null,
         recordedPriceChange:observation&&snapshot.quote?round((snapshot.quote.odds/observation.odds-1)*100):null};
     });
     const evaluable=records.filter(row=>!row.duplicate&&[0,1,'push'].includes(row.outcome)),groups={};
-    for(const row of evaluable) {const key=row.spec.type==='player'?`player-${row.spec.metric}`:`${row.spec.type}-${row.spec.period}`;(groups[key] ||= []).push({probability:row.probability/(100-row.pushProbability),outcome:row.outcome});}
+    for(const row of evaluable) {
+      const group=row.spec.type==='player'?`player-${row.spec.metric}`:`${row.spec.type}-${row.spec.period}`;
+      const line=row.spec.type==='spread' && row.spec.side==='away' ? -row.spec.line : row.spec.line;
+      const side=row.spec.type==='winner' && row.spec.period!=='ft' ? row.spec.side : null;
+      const key=side ? `${group}:${side}` : line==null ? group : `${group}:${line}`;
+      const denominator=100-row.pushProbability;
+      const probability=denominator>0?row.probability/denominator:null;
+      const reversed=row.spec.direction==='under'||(!side&&row.spec.side==='away');
+      (groups[key] ||= []).push({probability:reversed&&probability!==null?1-probability:probability,
+        outcome:reversed&&row.outcome!=='push'?1-row.outcome:row.outcome,hit:row.outcome});
+    }
+    const byCondition=Object.fromEntries(Object.entries(groups).map(([key,rows])=>[key,{...evaluate(rows),hitRate:rows.filter(r=>r.hit!=='push').length?100*rows.filter(r=>r.hit===1).length/rows.filter(r=>r.hit!=='push').length:null}]));
+    const summary=conditionSummary(byCondition);
     const priced=evaluable.filter(row=>row.unitProfit!==null);
-    return {records:records.reverse().slice(0,300),total:records.length,groups:Object.fromEntries(Object.entries(groups).map(([key,rows])=>[key,{...evaluate(rows),hitRate:rows.filter(r=>r.outcome!=='push').length?100*rows.filter(r=>r.outcome===1).length/rows.filter(r=>r.outcome!=='push').length:null}])),
+    return {records:records.reverse().slice(0,300),total:records.length,groups:summary,byCondition,
       pending:records.filter(row=>row.state==='pendiente').length,invalid:records.filter(row=>row.state==='integridad-invalida').length,
       simulated:{n:priced.length,units:round(priced.reduce((sum,row)=>sum+row.unitProfit,0)),roi:priced.length?round(priced.reduce((sum,row)=>sum+row.unitProfit,0)/priced.length*100):null},
       note:'Simulacion con una unidad fija por seleccion y cuotas anotadas manualmente. Se usa la primera seleccion de cada mercado equivalente; distintos mercados del mismo partido siguen correlacionados. No demuestra rentabilidad futura ni representa apuestas realizadas.'};

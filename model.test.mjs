@@ -133,6 +133,19 @@ test('el corte temporal excluye partidos futuros, simultáneos y sin terminar', 
   assert.ok(withExtra.history.h2h.every(match => !extra.includes(match)));
 });
 
+test('un marcador no entra al historial durante el partido ni al instante de disponibilidad', () => {
+  const match = fixture('recent', '2026-05-31T19:00:00Z', 2026, 'A', 'B', 2, 1);
+  const included = (row, cutoff) => report([...history(), row], { cutoff }).history.home.some(item => item.id === row.id);
+  assert.equal(included(match, '2026-05-31T19:01:00Z'), false);
+  assert.equal(included(match, '2026-05-31T22:00:00Z'), false);
+  assert.equal(included(match, '2026-05-31T22:01:00Z'), true);
+  assert.equal(included({ ...match, availableAfter: '2026-05-31T23:00:00Z' }, '2026-05-31T22:01:00Z'), false);
+  assert.equal(included({ ...match, availableAfter: '2026-05-31T18:00:00Z' }, '2026-05-31T23:00:00Z'), false);
+  assert.equal(included({ ...match, date: '2026-06-01T04:59:59.999Z' }, '2026-06-01T05:00:00Z'), true);
+  assert.equal(included({ ...match, timeKnown: false }, '2026-05-31T23:00:00Z'), false);
+  assert.equal(included({ ...match, timeKnown: false }, '2026-06-01T05:00:00Z'), true);
+});
+
 test('temporadas posteriores no entran aunque sus fechas sean anteriores al corte', () => {
   const matches = history();
   const futureSeason = fixture('future-season', '2026-05-01T00:00:00Z',

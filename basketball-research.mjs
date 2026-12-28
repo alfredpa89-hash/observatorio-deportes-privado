@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { SportsError } from './sports.mjs';
 import { basketballSeason, count, teamName, parsePlayerStats, attachTeamStats, gameKey, localDay, regularNba } from './basketball-data.mjs';
-import { buildBasketballReport, forecastPlayer, priorGames, availableTime, mean, cdf, MODEL_VERSION } from './basketball-model.mjs';
-import { evaluate, prospectiveEvaluation, historicalEvaluation } from './basketball-evaluation.mjs';
+import { buildBasketballReport, forecastPlayer, priorGames, availableTime, mean, cdf, MODEL_VERSION, HISTORY_RULE, marketOutcome } from './basketball-model.mjs';
+import { evaluate, prospectiveEvaluation, historicalEvaluation, resultResolver, conditionSummary } from './basketball-evaluation.mjs';
 import { basketballFocus, focusedTeams, focusedHistory } from './basketball-focus.mjs';
 
 export const RESEARCH_VERSION = `${MODEL_VERSION}+research-v1`;
@@ -105,7 +105,12 @@ export function createBasketballResearch({ getStore, persist, basketball, extern
     const exhibitionIds = new Set([...Object.values(getStore().sports?.nba?.datasets || {}).flatMap(dataset => [...(dataset.matches || []), ...(dataset.fixtures || [])].map(game => ({ ...game, league: 'nba' }))),
       ...Object.values(getStore().basketball?.datasets?.nba || {}).flatMap(dataset => [...(dataset.matches || []), ...(dataset.fixtures || [])].map(game => ({ ...game, league: 'nba' }))), ...read().games].filter(nbaExhibition).map(game => game.id));
     const map = new Map();
-    for (const record of source) if (RESEARCH_LEAGUES[record.league] && !(record.league === 'nba' && (exhibitionIds.has(record.matchId) || nbaExhibition({ league: 'nba', home: record.team, away: record.opponent })))) map.set(`${record.league}:${record.matchId}:${record.team}:${entity(record)}`, { ...record, playerKey: entity(record) });
+    for (const record of source) {
+      const matchId = record.matchId ?? record.eventId;
+      if (!RESEARCH_LEAGUES[record.league] || record.league === 'nba' && (exhibitionIds.has(matchId) || nbaExhibition({ league: 'nba', home: record.team, away: record.opponent }))) continue;
+      const event = matchId ?? `${record.date}:${record.opponent}`;
+      map.set(`${record.league}:${event}:${record.team}:${entity(record)}`, { ...record, playerKey: entity(record) });
+    }
     return [...map.values()];
   }
   const availabilityReports = () => [...read().availability, ...externalAvailability(), ...(getStore().contextReports || []).filter(row => row.sport === 'basketball' && row.playerKey)
@@ -332,7 +337,8 @@ export function createBasketballResearch({ getStore, persist, basketball, extern
     const { league, season } = selection(body), createdAt = clock();
     if (league === 'endesa') fail('Endesa esta disponible para datos; su modelo independiente aun no esta validado.');
     const fixture = games().find(row => row.id === body.fixtureId && row.league === league && row.season === season && !row.finished);
-    if (!fixture || fixture.timeKnown === false || Date.parse(fixture.date) < Date.parse(createdAt) + 5 * 60000) fail('Selecciona un encuentro futuro con hora confirmada y al menos cinco minutos antes del inicio.');
+    if (!fixture || fixture.timeKnown === false || fixture.referenceOnly || fixture.status && !['NS', 'Scheduled', 'STATUS_SCHEDULED'].includes(fixture.status) ||
+      Date.parse(fixture.date) < Date.parse(createdAt) + 5 * 60000) fail('Selecciona un encuentro futuro con hora confirmada y al menos cinco minutos antes del inicio.');
     const lookback = Number(body.lookback || 20);
     if (![5, 10, 15, 20, 25, 30].includes(lookback)) fail('Ventana de historial no valida.');
     const previousSeason = `${Number(season.slice(0, 4)) - 1}/${season.slice(0, 4)}`;
@@ -342,7 +348,7 @@ export function createBasketballResearch({ getStore, persist, basketball, extern
     if (body.playerKey) {
       target = `player:${body.team}:${body.playerKey}:${body.metric}:${body.line}`;
       if (![fixture.home, fixture.away].includes(body.team)) fail('Jugador fuera de los equipos del encuentro.');
-      evidencePlayers = players().filter(row => row.league === league && row.team === body.team && row.playerKey === body.playerKey && [season, previousSeason].includes(row.season) && availableTime(row) < Date.parse(createdAt));
+      evidencePlayers = players().filter(row => row.league === league && row.team === body.team && row.playerKey === body.playerKey && [season, previousSeason].includes(row.season) && !row.referenceOnly && !row.preseason && availableTime(row) < Date.parse(createdAt));
       if (!evidencePlayers.some(row => row.season === season && row.minutes > 0)) fail('Falta una aparicion del jugador con este equipo en la temporada actual.');
       const latestTeams = players().filter(row => row.league === league && row.season === season && row.playerKey === body.playerKey && row.minutes > 0 && availableTime(row) < Date.parse(createdAt))
         .sort((a, b) => b.date.localeCompare(a.date));
@@ -365,7 +371,7 @@ export function createBasketballResearch({ getStore, persist, basketball, extern
         probability: playerProjection.over, spec: { type: 'player', period: 'ft', player: record.name, playerKey: body.playerKey, team: body.team, metric: body.metric, line: Number(body.line), direction: 'over' } }];
       predictions = {};
     } else {
-      const report = predict(() => buildBasketballReport({ matches: context, league, season, home: fixture.home, away: fixture.away, cutoff: createdAt, date: fixture.date, lookback,
+      const report = predict(() => buildBasketballReport({ matches: context, league, season, home: fixture.home, away: fixture.away, cutoff: createdAt, date: fixture.date, lookback, neutralSite: fixture.neutralSite,
         totalLine: Number(body.totalLine), spreadLine: Number(body.spreadLine), quarterLine: Number(body.quarterLine), halfLine: Number(body.halfLine) }));
       if (!report.meta.periods.ft) fail('Falta historial suficiente para sellar un pronostico.');
       markets = report.markets; predictions = report.meta.periods;
@@ -380,38 +386,51 @@ export function createBasketballResearch({ getStore, persist, basketball, extern
     if (read().forecasts.some(row => row.league === league && row.fixture.id === fixture.id && row.target === target)) fail('Ya existe un pronostico sellado de este escenario. No se sobrescribe.');
     const evidence = structuredClone({ games: context, players: evidencePlayers, availability: reports }), inputHash = hash(evidence);
     const snapshot = { id: randomUUID(), league, target, fixture: structuredClone(fixture), createdAt, version: RESEARCH_VERSION, modelVersion: MODEL_VERSION,
-      inputHash, lookback, markets, predictions, playerProjection, baseline: { probability: mean(context.filter(game => !game.neutralSite).map(game => Number(game.homePoints > game.awayPoints))), total: mean(context.map(game => game.homePoints + game.awayPoints)) },
+      inputHash, lookback, historyRule: HISTORY_RULE, markets, predictions, playerProjection, baseline: {
+        probability: fixture.neutralSite ? 0.5 : mean(context.filter(game => !game.neutralSite).map(game => Number(game.homePoints > game.awayPoints))),
+        total: mean(context.map(game => game.homePoints + game.awayPoints)) },
       availabilityCount: reports.length, assumptions: ['Investigacion manual separada de octubre. Sin calibracion nueva.', 'Solo historial de la temporada elegida y su anterior para equipos.', 'Las bajas no ajustan automaticamente el modelo de equipos.', 'Total de equipo: aproximacion normal; covarianza entre total y margen no estimada.', 'Estadisticas individuales condicionadas a jugar. Disponibilidad introducida manualmente; fuente no certificada.'] };
     data().inputs[inputHash] = evidence; data().forecasts.push({ ...snapshot, integrity: hash(snapshot) }); await persist(); return data().forecasts.at(-1);
   }
   function evaluation(league) {
     const saved = read().forecasts.filter(row => row.league === league), valid = saved.filter(validForecast), all = games().filter(row => row.league === league && row.finished);
     const result = prospectiveEvaluation(valid.filter(row => row.target === 'match').map(row => ({ ...row, markets: row.markets.filter(market => market.spec.type !== 'player' && market.spec.type !== 'team-total') })), all);
-    let completed = 0, pending = 0, rescheduled = 0;
+    const resolve = resultResolver(all);
+    const counts = { completed: 0, pending: 0, rescheduled: 0, ambiguous: 0 };
+    const logs = players();
+    const custom = {}, minutes = [], individualErrors = {}, outcomeRows = [], playerGames = new Set();
     for (const snapshot of valid) {
-      const game = all.find(row => row.id === snapshot.fixture.id || identity(row) === identity(snapshot.fixture));
-      if (!game) pending++;
-      else if (Math.abs(Date.parse(game.date) - Date.parse(snapshot.fixture.date)) > 6 * 3600000) rescheduled++;
-      else completed++;
-    }
-    const custom = {}, minutes = [], individualErrors = {}, outcomeRows = [];
-    for (const snapshot of valid) {
-      const game = all.find(row => row.id === snapshot.fixture.id || identity(row) === identity(snapshot.fixture));
-      if (!game || Math.abs(Date.parse(game.date) - Date.parse(snapshot.fixture.date)) > 6 * 3600000) continue;
+      const { game, status } = resolve(snapshot);
+      counts[status]++;
+      if (!game) continue;
       for (const market of snapshot.markets.filter(row => ['player', 'team-total'].includes(row.spec.type))) {
         let outcome = null;
         if (market.spec.type === 'team-total') { const value = game[`${market.spec.side}Points`]; if (finite(value)) outcome = Number(value > market.spec.line); }
         else {
-          const record = players().find(row => row.league === league && row.matchId === game.id && row.team === market.spec.team && row.playerKey === market.spec.playerKey);
-          if (record?.minutes > 0 && finite(record.values?.[market.spec.metric])) {
-            const value = record.values[market.spec.metric]; outcome = Number(value > market.spec.line);
-            if (snapshot.playerProjection) { minutes.push(Math.abs(record.minutes - snapshot.playerProjection.projectedMinutes)); (individualErrors[market.spec.metric] ||= []).push(Math.abs(value - snapshot.playerProjection.expected)); }
+          const records = logs.filter(row => row.league === league && String(row.matchId ?? row.eventId) === String(game.id) && row.team === market.spec.team && row.playerKey === market.spec.playerKey && row.season === game.season && Date.parse(row.date) === Date.parse(game.date));
+          outcome = marketOutcome(market, game, records);
+          if (outcome !== null) {
+            const record = records[0];
+            const value = record.values[market.spec.metric];
+            const key = JSON.stringify([game.id, market.spec.team, market.spec.playerKey]);
+            if (snapshot.playerProjection && !playerGames.has(key)) {
+              playerGames.add(key);
+              minutes.push(Math.abs(record.minutes - snapshot.playerProjection.projectedMinutes));
+            }
+            if (snapshot.playerProjection && !playerGames.has(key + market.spec.metric)) {
+              playerGames.add(key + market.spec.metric);
+              (individualErrors[market.spec.metric] ||= []).push(Math.abs(value - snapshot.playerProjection.expected));
+            }
           }
         }
-        (custom[market.group] ||= []).push({ outcome, probability: market.probability / 100 }); outcomeRows.push({ snapshotId: snapshot.id, marketId: market.id, outcome });
+        const key = `${market.group}:${market.spec.line}`;
+        (custom[key] ||= []).push({ outcome, probability: market.probability / 100 }); outcomeRows.push({ snapshotId: snapshot.id, marketId: market.id, outcome });
       }
     }
-    return { ...result, frozen: valid.length, completed, pending, rescheduled, summary: { ...result.summary, ...Object.fromEntries(Object.entries(custom).map(([group, rows]) => [group, evaluate(rows)])) },
+    const byCondition = { ...result.byCondition, ...Object.fromEntries(Object.entries(custom).map(([group, rows]) => [group, evaluate(rows)])) };
+    const summary = conditionSummary(byCondition);
+    return { ...result, frozen: valid.length, ...counts, summary, byCondition,
+      missingMarkets: result.missingMarkets + outcomeRows.filter(row => row.outcome === null).length,
       invalid: saved.length - valid.length, minutesMae: { n: minutes.length, value: round(mean(minutes)) }, individualMae: Object.fromEntries(Object.entries(individualErrors).map(([metric, rows]) => [metric, { n: rows.length, value: round(mean(rows)) }])),
       outcomes: [...result.outcomes, ...outcomeRows], version: RESEARCH_VERSION, note: 'Muestra experimental, separada por competicion y escenario. DNP/faltantes no son cero. No implica rentabilidad ni eficacia demostrada.' };
   }

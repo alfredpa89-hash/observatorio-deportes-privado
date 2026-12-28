@@ -1,7 +1,7 @@
 import { SportsError } from './sports.mjs';
 import { localDay, regularNba } from './basketball-data.mjs';
 import { buildBasketballScenarios } from './basketball-scenarios.mjs';
-import { buildReport } from './model.mjs';
+import { buildReport, footballAvailableTime, isFinished, metricPair } from './model.mjs';
 import { combineFootballHistory } from './football-history.mjs';
 import { basketballEvidence, basketballTeamEvidence } from './public/basketball-evidence.js';
 
@@ -14,13 +14,8 @@ const newest = rows => rows.map(row => row.date).filter(Boolean).sort().at(-1) |
 const fieldFor = { corners: 'corners', tarjetas: 'cards', 'tarjetas-amarillas': 'yellow', 'tarjetas-rojas': 'red', 'fuera-de-juego': 'offsides', faltas: 'fouls', 'tiros-al-arco': 'shotsOnTarget' };
 function footballEvidence(report, market) {
   const field = fieldFor[market.group];
-  const valid = row => {
-    if (market.group === 'corners-1t') return ['homeCorners', 'awayCorners'].every(key => finite(row.halfTime?.[key]));
-    if (market.group?.endsWith('-1t')) return ['homeGoals', 'awayGoals'].every(key => finite(row.halfTime?.[key]));
-    if (field) return ['home', 'away'].every(side => field === 'cards'
-      ? finite(row.stats?.[side]?.yellow) && finite(row.stats?.[side]?.red) : finite(row.stats?.[side]?.[field]));
-    return finite(row.homeGoals) && finite(row.awayGoals);
-  };
+  const metric = market.group === 'corners-1t' ? 'halfTimeCorners' : market.group?.endsWith('-1t') ? 'halfTimeGoals' : field || 'goals';
+  const valid = row => metricPair(row, metric).every(finite);
   const samples = ['home', 'away'].map(side => ({ side, ...basketballEvidence({ ...report.meta,
     history: report.history[side], validHistory: report.history[side].filter(valid) }) }));
   const weakest = [...samples].sort((a, b) => b.level - a.level)[0];
@@ -79,7 +74,7 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
       const view = combineFootballHistory(store, cutoff);
       for (const league of Object.values(view.leagues)) {
         const fixtures = Object.values(league.fixturesBySeason || {}).flat().filter(upcoming);
-        const history = view.matches.filter(row => row.leagueKey === league.key && fresh(row, time));
+        const history = view.matches.filter(row => row.leagueKey === league.key && isFinished(row) && footballAvailableTime(row) < time);
         coverage.push({ sport: 'football', key: league.key, name: league.name, fixtures: fixtures.length, latest: newest(history),
           note: fixtures.length ? 'Solo datos guardados; cada condicion conserva sus faltantes.' : 'Sin calendario admisible guardado para este dia.' });
         for (const fixture of fixtures.slice(0, 8)) {

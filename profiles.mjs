@@ -1,4 +1,6 @@
-import { belongsToSelectedHistory, isFinished, metricPair, footballCountMarkets, observed } from './model.mjs';
+import { belongsToSelectedHistory, isFinished, metricPair, footballCountMarkets, observed, footballAvailableTime } from './model.mjs';
+import { availableTime } from './basketball-model.mjs';
+import { tennisAvailableTime } from './tennis.mjs';
 import { validMatch, teamRow } from './nba.mjs';
 import { SportsError } from './sports.mjs';
 import { handicapDefinitions, settleHandicap, settlementSummary, HANDICAP_GROUPS } from './public/football-handicap.js';
@@ -81,7 +83,7 @@ function teamRecord(match, sport, name) {
     }
     result = row.result;
   }
-  return { id: match.id, date: match.date, season: match.season, name, team: name,
+  return { id: match.id, date: match.date, availableAfter: match.availableAfter, finishedAt: match.finishedAt, timeKnown: match.timeKnown, season: match.season, name, team: name,
     opponent: atHome ? match.away : match.home, venue: side, result, source: match.source,
     fieldSources: match.fieldSources, fieldConflicts: match.fieldConflicts, integrityWarning: match.integrityWarning,
     score: `${atHome ? match.homeGoals ?? match.homePoints : match.awayGoals ?? match.awayPoints}-${atHome ? match.awayGoals ?? match.awayPoints : match.homeGoals ?? match.homePoints}`,
@@ -140,7 +142,8 @@ function footballScenarios(history, name, fields, thresholds) {
 function tennisRecord(match, name) {
   const first = key(match.player1) === key(name);
   const stats = match.stats?.[first ? 'player1' : 'player2'] || {};
-  return { id: match.id, date: match.date, availableAfter: match.availableAfter, season: match.season, name,
+  return { id: match.id, date: match.date, availableAfter: match.availableAfter, datePrecision: match.datePrecision, category: match.category,
+    timeKnown: match.timeKnown, finishedAt: match.finishedAt, season: match.season, name,
     opponent: first ? match.player2 : match.player1, venue: null, tournament: match.tournament, surface: match.surface,
     result: match.winner === (first ? 1 : 2) ? 'W' : 'L', score: match.score, source: match.source,
     values: { aces: integer(stats.aces), doubleFaults: integer(stats.doubleFaults),
@@ -172,7 +175,10 @@ export function buildIndividualProfile({ sport, kind = 'team', name, matches = [
       return [match.home, match.away].some(team => key(team) === key(name)) ? [teamRecord(match, sport, name)] : [];
     });
   }
-  rows = rows.filter(row => Date.parse(row.date) < time && Date.parse(row.availableAfter || row.date) < time && (venue === 'all' || row.venue === venue));
+  rows = rows.filter(row => {
+    const available = sport === 'football' ? footballAvailableTime(row) : sport === 'nba' ? availableTime(row) : tennisAvailableTime(row);
+    return Date.parse(row.date) < time && available < time && (venue === 'all' || row.venue === venue);
+  });
   rows.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
   const seen = new Set();
   const history = rows.filter(row => {

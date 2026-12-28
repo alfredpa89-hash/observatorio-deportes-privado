@@ -18,7 +18,7 @@ export const CHECK_FIELDS = {
 const unique = (rows, key) => [...new Map(rows.map(row => [key(row), row])).values()];
 const playerId = row => row.playerKey || (row.apiPlayerId ? `API-Basketball:${row.apiPlayerId}` : `${row.source}:${row.playerId || row.name}`);
 const sameGame = (log, game) => log.league === game.league && log.season === game.season &&
-  (String(log.matchId) === String(game.id) || log.apiMatchId != null && game.apiId != null && String(log.apiMatchId) === String(game.apiId));
+  (String(log.matchId ?? log.eventId) === String(game.id) || log.apiMatchId != null && game.apiId != null && String(log.apiMatchId) === String(game.apiId));
 function periodValue(game, side, field) {
   const direct = game.periods?.[side]?.[field] ?? game.stats?.[side]?.[field === 'q1' ? 'firstQuarterPoints' : field === 'ht' ? 'halfTimePoints' : field];
   if (finite(direct)) return direct;
@@ -48,7 +48,7 @@ export function createBasketballReadiness({ getStore, persist, read, policy, tri
       (game.league !== 'nba' || eligibleNba(game.date, game.season, game.phase || 'Regular Season'))),
       game => `${game.league}:${game.season}:${game.id}`),
     players: unique(data.players.filter(row => Date.parse(row.date) < clock && (!row.fetchedAt || Date.parse(row.fetchedAt) <= clock)),
-      row => `${row.league}:${row.season}:${row.matchId}:${row.team}:${playerId(row)}`) };
+      row => `${row.league}:${row.season}:${row.matchId ?? row.eventId ?? row.date}:${row.team}:${playerId(row)}`) };
   }
   function checks(data) {
     return (getStore().basketballChecks || []).map(check => {

@@ -1,12 +1,18 @@
 import { buildNbaReport, validMatch } from './nba.mjs';
 
 export const MODEL_VERSION = 'basketball-2026-10-v2';
+// Preserve archived protocol identifiers. Refit calibration after the window correction.
+export const HISTORY_RULE = 'window-before-period-filter-v1';
 export const LEAGUES = {
   nba: { name: 'NBA', minutes: 48, total: 220.5, quarter: 55.5, half: 110.5 },
   euroleague: { name: 'Euroliga', minutes: 40, total: 160.5, quarter: 40.5, half: 80.5 },
 };
 export const mean = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
-const variance = values => values.length > 1 ? values.reduce((a, b) => a + (b - mean(values)) ** 2, 0) / (values.length - 1) : null;
+function variance(values) {
+  if (values.length < 2) return null;
+  const average = mean(values);
+  return values.reduce((sum, value) => sum + (value - average) ** 2, 0) / (values.length - 1);
+}
 const finite = value => value !== null && value !== undefined && Number.isFinite(Number(value));
 const round = value => finite(value) ? Math.round(value * 100) / 100 : null;
 const clip = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -19,20 +25,29 @@ export function availableTime(row) {
   // Historical feeds rarely have a final whistle timestamp. Six hours is a conservative fallback.
   const start = Date.parse(row.date);
   if (!Number.isFinite(start)) return NaN;
-  const end = Date.parse(row.availableAfter || new Date(start + 6 * 3600000).toISOString());
+  const end = row.availableAfter != null ? Date.parse(row.availableAfter) : start + 6 * 3600000;
   return end >= start ? end : NaN;
 }
 export function priorGames(matches, cutoff, league = 'nba') {
   const time = Date.parse(cutoff);
   if (!Number.isFinite(time)) throw new Error('Fecha de corte no valida.');
   return [...new Map(matches.filter(match => validMatch(match) && (!match.league || match.league === league) &&
-    match.preseason !== true && availableTime(match) < time).map(match => [String(match.id), match])).values()]
+    match.preseason !== true && match.referenceOnly !== true && availableTime(match) < time)
+    .map(match => [String(match.id ?? `${match.date}:${match.home}:${match.away}`), match])).values()]
     .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
 }
-function scores(game, period = 'ft') {
+export function periodScores(game, period = 'ft') {
+  if (!['ft', 'ht', 'q1'].includes(period)) return null;
   const field = period === 'q1' ? 'firstQuarterPoints' : 'halfTimePoints';
   const pair = period === 'ft' ? [game.homePoints, game.awayPoints] : [game.stats?.home?.[field], game.stats?.away?.[field]];
-  return pair.every(finite) ? pair.map(Number) : null;
+  if (!pair.every(finite)) return null;
+  const values = pair.map(Number);
+  if (values.some((value, i) => !Number.isInteger(value) || value < 0 || value > (i === 0 ? game.homePoints : game.awayPoints))) return null;
+  if (period !== 'ft' && values.some((value, i) => {
+    const stats = game.stats?.[i === 0 ? 'home' : 'away'];
+    return finite(stats?.firstQuarterPoints) && finite(stats?.halfTimePoints) && Number(stats.firstQuarterPoints) > Number(stats.halfTimePoints);
+  })) return null;
+  return values;
 }
 function rest(games, team, date) {
   const previous = games.filter(game => [game.home, game.away].includes(team) && Date.parse(game.date) < Date.parse(date)).at(-1);
@@ -45,23 +60,34 @@ function possession(stats) {
   return value > 20 && value < 200 ? value : null;
 }
 function periodForecast(games, home, away, depth, date, period, neutral) {
-  const context = games.slice(-800).filter(game => scores(game, period));
-  const homeRows = context.filter(game => [game.home, game.away].includes(home)).slice(-depth);
-  const awayRows = context.filter(game => [game.home, game.away].includes(away)).slice(-depth);
+  const recent = games.slice(-800);
+  const pairs = new Map(recent.map(game => [game, periodScores(game, period)]));
+  const context = recent.filter(game => pairs.get(game));
+  const teamGames = new Map();
+  for (const game of recent) {
+    for (const team of [game.home, game.away]) {
+      if (!teamGames.has(team)) teamGames.set(team, []);
+      teamGames.get(team).push(game);
+    }
+  }
+  // A missing period must not pull in an older game outside the selected window.
+  for (const [team, rows] of teamGames) teamGames.set(team, rows.slice(-depth).filter(game => pairs.get(game)));
+  const homeRows = teamGames.get(home) || [];
+  const awayRows = teamGames.get(away) || [];
   if (context.length < 20 || homeRows.length < 5 || awayRows.length < 5) return null;
-  const totals = context.map(game => scores(game, period).reduce((a, b) => a + b));
+  const totals = context.map(game => pairs.get(game).reduce((a, b) => a + b));
   const baseline = mean(totals) / 2;
-  const homeAdvantage = mean(context.filter(game => !game.neutralSite).map(game => { const [h, a] = scores(game, period); return h - a; })) || 0;
+  const homeAdvantage = mean(context.filter(game => !game.neutralSite).map(game => { const [h, a] = pairs.get(game); return h - a; })) || 0;
   const teams = [...new Set(context.flatMap(game => [game.home, game.away]))];
   const attack = Object.fromEntries(teams.map(team => [team, 0]));
   const defense = { ...attack };
   // Regularized opponent adjustments are fitted only on the eligible past, separately for each period.
   for (let iteration = 0; iteration < 8; iteration++) {
     for (const team of teams) {
-      const rows = context.filter(game => [game.home, game.away].includes(team)).slice(-depth);
+      const rows = teamGames.get(team);
       let a = 0, d = 0;
       for (const game of rows) {
-        const atHome = game.home === team, pair = scores(game, period), rival = atHome ? game.away : game.home;
+        const atHome = game.home === team, pair = pairs.get(game), rival = atHome ? game.away : game.home;
         const venue = game.neutralSite ? 0 : (atHome ? 1 : -1) * homeAdvantage / 2;
         a += pair[atHome ? 0 : 1] - baseline - venue - defense[rival];
         d += pair[atHome ? 1 : 0] - baseline + venue - attack[rival];
@@ -111,7 +137,7 @@ function periodForecast(games, home, away, depth, date, period, neutral) {
   const uncertainty = Math.sqrt(1 + 1 / (homeRows.length + 8) + 1 / (awayRows.length + 8));
   return { home: homePoints, away: awayPoints, total: homePoints + awayPoints, margin: homePoints - awayPoints,
     totalSd: Math.sqrt(Math.max(floor, variance(totals) || floor)) * uncertainty,
-    marginSd: Math.sqrt(Math.max(floor / 2, variance(context.map(game => { const [h, a] = scores(game, period); return h - a; })) || floor / 2)) * uncertainty,
+    marginSd: Math.sqrt(Math.max(floor / 2, variance(context.map(game => { const [h, a] = pairs.get(game); return h - a; })) || floor / 2)) * uncertainty,
     homeN: homeRows.length, awayN: awayRows.length, pace, restHome, restAway, restCoefficient };
 }
 export function temperatureProbability(probability, temperature = 1) {
@@ -140,7 +166,8 @@ export function buildBasketballReport(options = {}) {
     const calibration = options.calibration?.[group];
     const referenceLine = { total: config.total, spread: -3.5, 'q1-total': config.quarter, 'ht-total': config.half }[group];
     const matchesLine = spec.type === 'winner' || (group === 'spread' ? Number(spreadLine) === referenceLine : spec.line === referenceLine);
-    const eligible = calibration && calibration.n >= 100 && calibration.lookback === lookback && matchesLine &&
+    const eligible = calibration && calibration.n >= 100 && Number.isFinite(calibration.temperature) && calibration.temperature > 0 &&
+      calibration.lookback === lookback && matchesLine && (calibration.historyRule === HISTORY_RULE || (!calibration.historyRule && spec.period === 'ft')) &&
       Date.parse(calibration.trainedThrough) < Date.parse(cutoff) && calibration.version === MODEL_VERSION;
     const p = raw === null ? null : eligible ? temperatureProbability(raw, calibration.temperature) : raw;
     const probability = round(p === null ? null : 100 * (complement ? 1 - p : p));
@@ -171,7 +198,9 @@ export function buildBasketballReport(options = {}) {
       add(`${id}-under`, `Under ${selectedLine} puntos${suffix}`, group, p, { type: 'total', period, line: selectedLine, direction: 'under' }, n, true);
     }
     if (period === 'ft') {
-      const boundary = -Number(spreadLine), p = f ? 1 - cdf((Math.floor(boundary) + 0.5 - f.margin) / f.marginSd) : null;
+      const boundary = -Number(spreadLine);
+      // At zero handicap, a final score including overtime settles as a win or loss.
+      const p = !f ? null : boundary === 0 ? cdf(f.margin / f.marginSd) : 1 - cdf((Math.floor(boundary) + 0.5 - f.margin) / f.marginSd);
       const push = f && Number.isInteger(Number(spreadLine)) && Number(spreadLine) !== 0 ? cdf((boundary + 0.5 - f.margin) / f.marginSd) - cdf((boundary - 0.5 - f.margin) / f.marginSd) : 0;
       add('spread-home', `Local ${spreadLine >= 0 ? '+' : ''}${spreadLine}${suffix}`, 'spread', p, { type: 'spread', period, side: 'home', line: Number(spreadLine) }, n);
       add('spread-away', `Visitante ${-spreadLine >= 0 ? '+' : ''}${-spreadLine}${suffix}`, 'spread', f ? 1 - p - push : null, { type: 'spread', period, side: 'away', line: -Number(spreadLine) }, n);
@@ -179,15 +208,24 @@ export function buildBasketballReport(options = {}) {
     }
   }
   const f = predictions.ft;
-  base.meta = { ...base.meta, sport: 'basketball', league, competition: config.name, lookback, version: MODEL_VERSION, date,
+  base.meta = { ...base.meta, sport: 'basketball', league, competition: config.name, lookback, version: MODEL_VERSION, historyRule: HISTORY_RULE, date,
     expectedHomePoints: round(f?.home), expectedAwayPoints: round(f?.away), expectedTotalPoints: round(f?.total), expectedMargin: round(f?.margin),
     periods: Object.fromEntries(Object.entries(predictions).map(([period, value]) => [period, value && Object.fromEntries(Object.entries(value).map(([key, value]) => [key, round(value)]))])),
     model: 'Ataque/defensa con ajuste por rival y regularizacion; descanso aprendido; ritmo cuando hay posesiones; modelos independientes FT, 1Q y descanso.' };
   for (const market of markets) {
     market.observed = base.markets.find(item => item.id === market.id)?.observed;
-    if (!market.observed && market.spec.type === 'total') market.observed = Object.fromEntries(['home', 'away'].map(side => {
-      const values = base.history[side].map(game => scores(game, market.spec.period)).filter(Boolean).map(pair => pair[0] + pair[1]);
-      return [side, { n: values.length, hits: values.filter(value => market.spec.direction === 'over' ? value > market.spec.line : value < market.spec.line).length }];
+    if (!market.observed) market.observed = Object.fromEntries(['home', 'away'].map(side => {
+      const pairs = base.history[side].map(game => {
+        const pair = periodScores(game, market.spec.period);
+        if (!pair || market.spec.type !== 'winner') return pair;
+        const teamPlayedHome = game.home === options[side];
+        return teamPlayedHome === (side === 'home') ? pair : [pair[1], pair[0]];
+      }).filter(Boolean);
+      const hits = pairs.filter(([h, a]) => {
+        if (market.spec.type === 'winner') return market.spec.side === 'home' ? h > a : market.spec.side === 'away' ? a > h : h === a;
+        return market.spec.direction === 'over' ? h + a > market.spec.line : h + a < market.spec.line;
+      });
+      return [side, { n: pairs.length, hits: hits.length }];
     }));
   }
   base.markets = markets;
@@ -209,7 +247,7 @@ export function forecastPlayer({ records = [], league = 'nba', season, team, pla
   if (!finite(line) || line < 0 || line > 200 || Number(line) % 1 !== 0.5) throw new Error('La linea individual debe terminar en .5.');
   if (!player?.trim()) throw new Error('Selecciona un jugador con historial.');
   if (!Number.isFinite(Date.parse(cutoff))) throw new Error('Fecha de corte no valida.');
-  const all = records.filter(row => (row.league || (row.sport === 'nba' ? 'nba' : null)) === league && row.name === player && (!team || row.team === team) &&
+  const all = records.filter(row => !row.referenceOnly && !row.preseason && (row.league || (row.sport === 'nba' ? 'nba' : null)) === league && row.name === player && (!team || row.team === team) &&
     (!season || !row.season || row.season <= season) && availableTime(row) < Date.parse(cutoff) && finite(row.minutes) && row.minutes > 0).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
   const selected = all.slice(-Number(lookback));
   const usable = selected.filter(row => finite(row.values?.[metric]));
@@ -233,12 +271,22 @@ export function marketOutcome(market, game, players = []) {
   const spec = market.spec;
   if (!spec || !game || !validMatch(game)) return null;
   if (spec.type === 'player') {
-    const row = players.find(row => String(row.matchId) === String(game.id) && row.name === spec.player && row.team === spec.team);
+    const candidates = players.filter(row => {
+      const id = row.matchId ?? row.eventId;
+      if (id == null || String(id) !== String(game.id) || row.team !== spec.team || ![game.home, game.away].includes(row.team)) return false;
+      if (row.league && game.league && row.league !== game.league) return false;
+      if (row.season && game.season && row.season !== game.season) return false;
+      if (row.date && Date.parse(row.date) !== Date.parse(game.date)) return false;
+      if (row.opponent && row.opponent !== (game.home === row.team ? game.away : game.home)) return false;
+      return spec.playerKey ? row.playerKey === spec.playerKey : row.name === spec.player;
+    });
+    if (candidates.length !== 1) return null;
+    const row = candidates[0];
     if (!row || !finite(row.values?.[spec.metric]) || !finite(row.minutes) || row.minutes <= 0) return null;
     const value = row.values[spec.metric];
     return spec.direction === 'over' ? Number(value > spec.line) : Number(value < spec.line);
   }
-  const pair = scores(game, spec.period);
+  const pair = periodScores(game, spec.period);
   if (!pair) return null;
   const [h, a] = pair;
   if (spec.type === 'winner') return Number(spec.side === 'home' ? h > a : spec.side === 'away' ? a > h : h === a);

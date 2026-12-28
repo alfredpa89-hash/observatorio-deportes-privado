@@ -24,6 +24,18 @@ test('missing quarters never become zero or final divided by four', () => {
   assert.equal(teamValue({ q1: 0, q2: 20 }, 'ht'), 20);
   assert.equal(playerPeriod({ periods: { ft: { points: 20, minutes: 30 } } }, 'q1'), null);
 });
+
+test('a recorded halftime is usable without individual quarters, but conflicting totals are rejected', () => {
+  const periods = { home: { q1: 20, ht: 42, ft: 86 }, away: { ht: 40, ft: 82 } };
+  const records = periodRecords([game({ periods })], { ...query, period: 'ht', metric: 'total' });
+  assert.equal(records[0].value, 82);
+  assert.equal(records[0].quality.complete, false);
+  assert.equal(teamValue(periods.home, 'q2'), null);
+  assert.equal(teamValue({ q1: 20, ht: 19, ft: 86 }, 'ht'), null);
+  assert.equal(teamValue({ q1: 20, q2: 22, ht: 40, ft: 86 }, 'ht'), null);
+  assert.equal(teamValue({ q1: 20, q2: 22, ft: 41 }, 'ht'), null);
+  assert.equal(inspectGame(game({ periods: { ...periods, home: { ...periods.home, ht: 90 } } })).valid, false);
+});
 test('player halftime requires both quarters; documented non-participation is allowed', () => {
   const player = { periods: { q1: { minutes: 0, points: null, rebounds: null, assists: null, threes: null }, q2: { minutes: 5, points: 4, rebounds: 1, assists: 2, threes: 0 } } };
   assert.equal(playerPeriod(player, 'ht').pra, 7);

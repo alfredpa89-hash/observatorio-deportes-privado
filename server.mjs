@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
 import { createCoalescedWriter } from './persistence-queue.mjs';
 import { readFile, mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -474,7 +476,7 @@ export function parseUpcomingCsv(csv, { leagueKey, season, division = null, time
   for (const cells of rows) {
     const get = (field) => columns[field] < 0 ? null : cells[columns[field]];
     if (division && String(get('div') ?? '').trim().toUpperCase() !== division) continue;
-    if (numeric(get('homeGoals')) !== null && numeric(get('awayGoals')) !== null) continue;
+    if (String(get('homeGoals') ?? '').trim() || String(get('awayGoals') ?? '').trim()) continue;
     const date = parseCsvDateTime(get('date'), get('time'), timeZone);
     const home = normalizeName(get('home'));
     const away = normalizeName(get('away'));
@@ -482,6 +484,7 @@ export function parseUpcomingCsv(csv, { leagueKey, season, division = null, time
     fixtures.push({
       id: `csv-fixture:${leagueKey}:${season}:${date}:${slug(home)}:${slug(away)}`,
       leagueKey, season, date, home, away,
+      timeKnown: !date.endsWith('T04:59:59.999Z'),
       homeId: null, awayId: null, homeLogo: null, awayLogo: null, status: 'NS',
     });
   }
@@ -507,6 +510,7 @@ function statsFromProvider(block) {
 }
 
 export function normalizeFixture(fixture, leagueKey, { statsChecked = false } = {}) {
+  if (leagueKey.startsWith('api:') && fixture?.league?.id != null && String(fixture.league.id) !== leagueKey.slice(4)) return null;
   const homeTeam = fixture?.teams?.home;
   const awayTeam = fixture?.teams?.away;
   const status = fixture?.fixture?.status?.short;
@@ -518,8 +522,13 @@ export function normalizeFixture(fixture, leagueKey, { statsChecked = false } = 
   const awayGoals = numeric(score?.away);
   if (!Number.isInteger(homeGoals) || !Number.isInteger(awayGoals)) return null;
   const blocks = !extraTime && Array.isArray(fixture.statistics) ? fixture.statistics : [];
-  const findBlock = (team) => blocks.find((block) => Number(block?.team?.id) === Number(team?.id))
-    || blocks.find((block) => normalizeName(block?.team?.name).toLowerCase() === normalizeName(team?.name).toLowerCase());
+  const findBlock = (team) => {
+    const candidates = blocks.filter(block => {
+      if (team.id != null && block?.team?.id != null) return String(team.id) === String(block.team.id);
+      return normalizeName(block?.team?.name).toLowerCase() === normalizeName(team.name).toLowerCase();
+    });
+    return candidates.length === 1 ? candidates[0] : null;
+  };
   return {
     id: String(fixture.fixture.id),
     leagueKey,
@@ -552,8 +561,11 @@ async function initializeStore() {
     if (saved?.version === 1 && saved.leagues && Array.isArray(saved.matches)) {
       store = { ...saved, version: 1, leagues: saved.leagues, matches: saved.matches, cache: saved.cache || {}, sports: saved.sports || {}, playerLogs: saved.playerLogs || [] };
       if (restoreFootballPlayerSaves(store)) await persist();
+    } else if (saved !== null || !cloudStorage) {
+      throw new Error('El historial existente tiene un formato incompatible. Revisa los respaldos antes de iniciar.');
     }
   } catch (error) {
+    if (error instanceof SyntaxError) throw new Error('No se pudo interpretar el historial. Revisa la integridad del archivo y sus respaldos.');
     if (error.code !== 'ENOENT') throw error;
   }
 }
@@ -709,7 +721,10 @@ function addMatches(matches) {
   for (const match of matches) {
     const key = `${match.leagueKey}|${match.season}|${match.id}`;
     const old = byId.get(key);
-    byId.set(key, old?.statsChecked && !match.statsChecked ? { ...match, stats: old.stats, statsChecked: true } : match);
+    const sameResult = old && old.home === match.home && old.away === match.away &&
+      old.homeGoals === match.homeGoals && old.awayGoals === match.awayGoals &&
+      Date.parse(old.date) === Date.parse(match.date) && !['AET', 'PEN'].includes(match.status);
+    byId.set(key, sameResult && old.statsChecked && !match.statsChecked ? { ...match, stats: old.stats, statsChecked: true } : match);
   }
   store.matches = [...byId.values()];
 }
@@ -1331,20 +1346,24 @@ async function enrichHistory(league, homeHistory, awayHistory) {
   for (let offset = 0; offset < pending.length; offset += 20) {
     const batch = pending.slice(offset, offset + 20);
     try {
-      const details = await apiRequest('/fixtures', { ids: batch.map((match) => match.id).join('-') }, 30 * 24 * 60 * 60 * 1000);
-      const normalized = details.map((fixture) => normalizeFixture(fixture, league.key, { statsChecked: true })).filter(Boolean);
-      addMatches(normalized);
-      const returned = new Set(normalized.map((match) => match.id));
-      for (const match of batch) if (!returned.has(String(match.id))) {
-        match.statsChecked = true;
-        for (const side of ['home', 'away']) {
-          match.stats ||= {};
-          match.stats[side] ||= emptyStats();
-          match.stats[side].offsides ??= null;
-        }
+      const ids = batch.map(match => match.id).join('-');
+      const details = await apiRequest('/fixtures', { ids }, 30 * 24 * 60 * 60 * 1000);
+      const expected = new Map(batch.map(match => [String(match.id), match]));
+      const normalized = details.map((fixture) => normalizeFixture(fixture, league.key, { statsChecked: true })).filter(match => {
+        const original = expected.get(match?.id);
+        return original && String(original.season) === String(match.season) && Date.parse(original.date) === Date.parse(match.date) &&
+          original.home === match.home && original.away === match.away && original.homeGoals === match.homeGoals && original.awayGoals === match.awayGoals;
+      });
+      const unique = new Map(normalized.map(match => [match.id, match]));
+      if (unique.size !== batch.length || details.length !== batch.length) {
+        warning = 'La fuente devolvió detalles incompletos o incompatibles. Se conservan los partidos pendientes de verificar.';
+        // Do not keep a partial response in the 30-day cache.
+        delete store.cache[`/fixtures?ids=${ids}`];
       }
+      addMatches([...unique.values()]);
       await persist();
-      changed = true;
+      changed ||= normalized.length > 0;
+      if (warning) break;
     } catch (error) {
       warning = error.message;
       break;
@@ -1566,6 +1585,13 @@ async function route(request, response) {
       if (body.provider === 'football') { await connectFootballKey(apiKey); return sendJson(response, 200, { access: footballConnection, policy: footballBudget.policy() }); }
       throw new HttpError(400, 'Selecciona un proveedor verificable conectado.');
     }
+    if (request.method === 'GET' && url.pathname === '/api/data/backup/download' && cloudStorage?.exportHistory) {
+      const { revision, content } = await cloudStorage.exportHistory();
+      response.writeHead(200, { 'Content-Type': 'application/gzip', 'Cache-Control': 'private, no-store',
+        'Content-Disposition': `attachment; filename="observatorio-r${revision}.json.gz"` });
+      await pipeline(content, createGzip({ level: 3 }), response);
+      return;
+    }
     if (request.method === 'POST' && url.pathname === '/api/data/backup') { await readBody(request); return sendJson(response, 200, await backups.create('manual')); }
     if (request.method === 'POST' && url.pathname === '/api/data/backup/verify') return sendJson(response, 200, await backups.verify((await readBody(request)).id));
     if (request.method === 'POST' && url.pathname === '/api/data/backup/restore') {
@@ -1689,6 +1715,7 @@ async function route(request, response) {
     if (request.method !== 'GET' && request.method !== 'HEAD') throw new HttpError(405, 'Método no permitido.');
     await serveStatic(url.pathname, response);
   } catch (error) {
+    if (response.headersSent || response.destroyed) { response.destroy(); return; }
     const status = error instanceof HttpError || error instanceof SportsError ? error.status :
       cloudStorage && error.code === 'storage_unavailable' ? 503 : 500;
     if (status === 500) console.error(error);

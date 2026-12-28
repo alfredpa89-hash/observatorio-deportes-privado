@@ -2,6 +2,7 @@ import { SportsError } from './sports.mjs';
 import { buildIndividualProfile } from './profiles.mjs';
 import { combineFootballHistory, canonicalTeam } from './football-history.mjs';
 import { playerKey as tennisKey } from './tennis-stats.mjs';
+import { tennisAvailableTime } from './tennis.mjs';
 import { performanceSignals } from './prematch-context.mjs';
 
 const fail = message => { throw new SportsError(400, message); };
@@ -108,7 +109,7 @@ export function createContextReader({ getStore, footballPlayers, basketballPrema
         const c = report.context;
         if (c.matches7Days !== null) facts.push(fact('Carga con fecha exacta', `${c.matches7Days} partidos en 7 dias; ${num(c.minutes14Days)} min en 14 dias (muestra parcial)`, c.durationMatches));
         const retirements = Object.entries(getStore().sports?.tennis?.datasets || {}).filter(([year]) => year <= season).flatMap(([, set]) => set.matches || [])
-          .filter(row => row.retired && ['player1', 'player2'].some(side => tennisKey(row, side) === playerKey) && Date.parse(row.availableAfter || row.date) < time && Date.parse(row.date) < time)
+          .filter(row => row.retired && ['player1', 'player2'].some(side => tennisKey(row, side) === playerKey) && tennisAvailableTime(row) < time)
           .sort((a, b) => b.date.localeCompare(a.date));
         if (retirements[0]) facts.push(fact('Retiro en un partido del archivo', `${tennisDate(retirements[0])}: encuentro terminado por retiro. Esto no identifica quien se retiro ni confirma una lesion actual.`, 1, retirements[0].source));
         entities.push({ id: playerKey, playerKey, name: report.player.name, team: '', kind, facts, latest: last?.date || null, latestPrecision: last?.datePrecision || null, n: report.record.n,

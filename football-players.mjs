@@ -1,4 +1,4 @@
-import { isFinished } from './model.mjs';
+import { isFinished, footballAvailableTime } from './model.mjs';
 import { SportsError } from './sports.mjs';
 
 export const FOOTBALL_PLAYER_METRICS = [
@@ -37,6 +37,8 @@ export function parseFootballFixturePlayers(fixture, match) {
       (match.leagueKey?.startsWith('api:') && String(fixture.league?.id) !== match.leagueKey.slice(4)) ||
       Date.parse(fixture.fixture?.date) !== Date.parse(match.date) ||
       key(fixture.teams?.home?.name) !== key(match.home) || key(fixture.teams?.away?.name) !== key(match.away)) return [];
+  const availableAt = footballAvailableTime(match);
+  if (!Number.isFinite(availableAt)) return [];
   const records = [];
   for (const block of Array.isArray(fixture.players) ? fixture.players : []) {
     const atHome = String(block.team?.id) === String(fixture.teams.home.id);
@@ -49,7 +51,7 @@ export function parseFootballFixturePlayers(fixture, match) {
       if (!stats || !played || !name || !playerId) continue;
       records.push({ id: `player:football:${match.leagueKey}:${match.season}:${match.id}:${playerId}:${team.id}`,
         sport: 'football', leagueKey: match.leagueKey, season: match.season, fixtureId: String(match.id), playerId,
-        playerKey: `api:${playerId}`, date: match.date, availableAfter: new Date(Date.parse(match.date) + 3 * 3600000).toISOString(),
+        playerKey: `api:${playerId}`, date: match.date, availableAfter: new Date(availableAt).toISOString(),
         name, team: clean(team.name), opponent: clean(opponent.name), teamId: team.id, venue: atHome ? 'home' : 'away',
         minutes: played, position: clean(stats.games.position), starter: typeof stats.games.substitute === 'boolean' ? !stats.games.substitute : null,
         rating: rating(stats.games.rating), photo: photo(item.player.photo), teamLogo: photo(team.logo), source: 'API-Football',
@@ -110,7 +112,7 @@ function eligibleLogs(logs, body, config) {
   const unique = new Map();
   const eligible = logs.filter(row => row.sport === 'football' && row.leagueKey === body.leagueKey &&
     String(row.season) === String(body.season) && clean(row.name) && clean(row.team) && clean(row.opponent) &&
-    Date.parse(row.date) < config.cutoff && Date.parse(row.availableAfter || row.date) < config.cutoff &&
+    footballAvailableTime(row) < config.cutoff &&
     (row.minutes == null || minutes(row.minutes) !== null) && (!config.team || key(row.team) === key(config.team)))
     .sort((a, b) => Number(Boolean(a.playerId)) - Number(Boolean(b.playerId)));
   const apiIdentities = new Map();
@@ -262,7 +264,7 @@ export function createFootballPlayersService({ getStore, getReadStore = () => ge
     const store = getStore(); store.footballPlayerLoads ||= {};
     const finished = store.matches.filter(match => match.leagueKey === body.leagueKey && String(match.season) === String(body.season) &&
       /^\d+$/.test(String(match.id)) && isFinished(match) && !['AET', 'PEN'].includes(match.status) &&
-      Date.parse(match.date) + 3 * 3600000 < config.cutoff).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+      footballAvailableTime(match) < config.cutoff).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
     const teams = scope === 'team' ? [config.team] : [...new Set(finished.flatMap(match => [match.home, match.away]))];
     const windows = new Map(teams.map(team => [key(team), finished.filter(match => [match.home, match.away].some(name => key(name) === key(team))).slice(0, lookback)]));
     const games = [...new Map([...windows.values()].flat().map(match => [String(match.id), match])).values()];
