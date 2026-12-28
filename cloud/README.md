@@ -44,7 +44,7 @@ Render Free puede dormirse y no ejecuta actualizaciones mientras esta dormido. E
 
 Supabase Free puede pausarse por inactividad. Se aplican sus limites de almacenamiento y transferencias; vigilar consumo antes de aumentar cargas. No se eliminan automaticamente las piezas antiguas: son recuperables mientras se conserve su indice y el secreto. La limpieza requiere revisar referencias y una accion separada del propietario.
 
-Los respaldos del modulo local creados dentro del servidor Render son temporales; exportarlos por la interfaz autenticada para conservarlos. Las copias permanentes principales son el historial cifrado de Supabase y la copia local conservada en Windows.
+Los respaldos del modulo local creados dentro del servidor Render son temporales. En Centro de datos > Respaldos, el propietario puede descargar la revision confirmada de Supabase como JSON comprimido. La descarga verifica los fragmentos y no modifica el historial remoto. El archivo contiene datos privados y debe guardarse fuera del repositorio.
 
 Un fallo de lectura nunca inicia con un historial vacio. Un conflicto de revision detiene guardados hasta reiniciar, evitando que un segundo proceso sobrescriba cambios. No usar varias instancias ni desplegar otra copia con el mismo historial sin coordinar primero el cierre de la anterior.
 

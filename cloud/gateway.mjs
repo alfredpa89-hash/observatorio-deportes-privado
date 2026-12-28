@@ -11,6 +11,9 @@ export function createCloudGateway(config, { backendPort, access = createCloudAc
         response.end(JSON.stringify({ ok: false, error: 'El servidor de analisis se esta reiniciando. Los datos guardados se conservan.' })); return;
       }
       if (!await access(request, response, url)) return;
+      if (url.pathname === '/api/data/backup/download' && request.headers['sec-fetch-site'] === 'cross-site') {
+        response.writeHead(403); response.end(); return;
+      }
       if (request.method === 'POST' && fixedSecrets.has(url.pathname)) {
         response.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
         response.end(JSON.stringify({ error: 'En la version alojada las claves se configuran en los secretos de Render. Se recuperan automaticamente al iniciar.' })); return;
@@ -21,6 +24,7 @@ export function createCloudGateway(config, { backendPort, access = createCloudAc
       const proxy = httpRequest({ hostname: '127.0.0.1', port: backendPort, path: url.pathname + url.search, method: request.method, headers }, upstream => {
         response.statusCode = upstream.statusCode;
         response.setHeader('Content-Type', upstream.headers['content-type'] || 'application/octet-stream');
+        if (upstream.headers['content-disposition']) response.setHeader('Content-Disposition', upstream.headers['content-disposition']);
         if (String(upstream.headers['content-type']).includes('text/html') && upstream.statusCode === 200 && request.method === 'GET') {
           const chunks = []; let bytes = 0;
           upstream.on('data', chunk => { bytes += chunk.length; if (bytes > 5 * 1024 * 1024) { proxy.destroy(); response.destroy(); } else chunks.push(chunk); });

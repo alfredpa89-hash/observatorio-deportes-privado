@@ -137,22 +137,66 @@ export function createCloudStorage(config, { fetch: request = globalThis.fetch }
       known.add(id); return bytes;
     });
   }
-  async function load() {
+  async function checkpoint() {
     const response = await call('/rest/v1/observatorio_state?id=eq.main&select=revision,manifest');
     if (!response.ok) throw failure('El esquema privado de Supabase no esta preparado.');
     const rows = await response.json();
     if (!Array.isArray(rows) || rows.length !== 1 || !Number.isSafeInteger(rows[0].revision)) throw failure('No se encontro el registro del historial privado.');
-    revision = rows[0].revision;
-    if (rows[0].manifest === null) return null;
-    if (rows[0].manifest?.version !== 1 || !validHash(rows[0].manifest?.root)) throw failure('Indice de historial no valido.');
-    committedRoot = rows[0].manifest.root;
-    const root = JSON.parse((await readBlob(rows[0].manifest.root)).toString('utf8'));
+    const { revision, manifest } = rows[0];
+    if (manifest !== null && (manifest?.version !== 1 || !validHash(manifest?.root))) throw failure('Indice de historial no valido.');
+    return { revision, root: manifest?.root ?? null };
+  }
+  async function restore(id) {
+    const root = JSON.parse((await readBlob(id)).toString('utf8'));
     if (root.version !== 1) throw failure('Version de historial no compatible.');
     const cache = new Map();
     const read = id => { if (!cache.has(id)) cache.set(id, readBlob(id)); return cache.get(id); };
     const restored = await restorePartition(root.tree, read);
     if (restored?.version !== 1 || !restored.leagues || !Array.isArray(restored.matches)) throw failure('Historial restaurado no valido.');
     return restored;
+  }
+  async function load() {
+    const current = await checkpoint();
+    revision = current.revision;
+    committedRoot = current.root;
+    return committedRoot === null ? null : restore(committedRoot);
+  }
+  // Read a confirmed revision without changing the writer's revision or retaining a second copy.
+  async function exportHistory() {
+    const current = await checkpoint();
+    if (!current.root) throw failure('No hay historial confirmado.');
+    const root = JSON.parse((await readBlob(current.root)).toString('utf8'));
+    if (root.version !== 1) throw failure('Version de historial no compatible.');
+    async function* stream(tree, depth = 0) {
+      if (!tree || depth > 80) throw failure('Estructura de historial no valida.');
+      if (tree.type === 'ref') {
+        yield await readBlob(tree.id);
+        return;
+      }
+      const object = tree.type === 'object' || tree.type === 'merge';
+      const children = tree.type === 'object' ? tree.entries : tree.children;
+      if (!Array.isArray(children) || !['object', 'merge', 'array', 'concat'].includes(tree.type)) throw failure('Estructura de historial no valida.');
+      yield object ? '{' : '[';
+      for (const [index, child] of children.entries()) {
+        if (index) yield ',';
+        if (tree.type === 'object') {
+          yield JSON.stringify(child[0]) + ':';
+          yield* stream(child[1], depth + 1);
+        } else if (tree.type === 'array') yield* stream(child, depth + 1);
+        else {
+          // Concatenated arrays and merged objects share a single pair of delimiters.
+          let first = true, previous;
+          for await (const part of stream(child, depth + 1)) {
+            if (first) { first = false; previous = part.slice(1); continue; }
+            if (previous.length) yield previous;
+            previous = part;
+          }
+          if (previous.length > 1) yield previous.slice(0, -1);
+        }
+      }
+      yield object ? '}' : ']';
+    }
+    return { revision: current.revision, content: stream(root.tree) };
   }
   async function save(serialized) {
     if (revision === null || conflicted) throw failure('Almacenamiento no inicializado o con conflicto. Reinicia antes de actualizar.');
@@ -180,5 +224,5 @@ export function createCloudStorage(config, { fetch: request = globalThis.fetch }
     if (next !== revision + 1) { conflicted = true; throw failure('Revision de historial inesperada.'); }
     revision = next; committedRoot = parts.root; lastSaved = new Date().toISOString();
   }
-  return { load, save, status: () => ({ revision, conflicted, lastSaved }) };
+  return { load, save, exportHistory, status: () => ({ revision, conflicted, lastSaved }) };
 }

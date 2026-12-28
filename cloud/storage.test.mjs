@@ -66,6 +66,20 @@ test('las particiones conservan listas, objetos, ceros, null y nombres especiale
   assert.deepEqual(await restorePartition(packed.tree, async id => packed.blobs.get(id)), original);
   assert.equal({}.x, undefined);
 });
+test('la descarga reconstruye la revision confirmada sin cambiar el escritor', async () => {
+  const mock = fixture(), storage = createCloudStorage(config, mock);
+  await storage.load();
+  const original = { ...state(), notes: Array.from({ length: 25 }, (_, i) => ({ i, name: 'á'.repeat(5000) })) };
+  await storage.save(original);
+  const before = storage.status(), uploads = mock.uploads();
+  const exportData = await storage.exportHistory();
+  const parts = [];
+  for await (const part of exportData.content) parts.push(Buffer.from(part));
+  assert.deepEqual(JSON.parse(Buffer.concat(parts)), original);
+  assert.equal(exportData.revision, 1);
+  assert.deepEqual(storage.status(), before);
+  assert.equal(mock.uploads(), uploads);
+});
 test('el historial sobrevive al reinicio; repetir el mismo guardado no consume transferencias', async () => {
   const mock = fixture(), storage = createCloudStorage(config, mock), original = state();
   assert.equal(await storage.load(), null);

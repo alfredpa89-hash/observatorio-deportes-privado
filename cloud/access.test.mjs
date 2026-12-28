@@ -46,6 +46,7 @@ test('sin sesion no se exponen paginas, estadisticas, archivos ni fuentes', asyn
   try {
     for (const path of ['/', '/resumen-2026-10-21.json', '/vendor/example.js']) assert.equal((await app.send(path)).status, 303);
     assert.equal((await app.send('/api/state')).status, 401);
+    assert.equal((await app.send('/api/data/backup/download')).status, 401);
     assert.equal(app.forwarded(), 0);
     assert.equal((await app.send('/healthz')).status, 200);
     const login = await app.send('/auth/login?next=//evil.example');
@@ -101,6 +102,7 @@ test('origen ajeno, host falso y HTTP no acceden; las claves y cookies no pasan 
     assert.equal((await app.send('/', { headers: { host: 'evil.example', cookie } })).status, 403);
     assert.equal((await app.send('/', { headers: { 'x-forwarded-proto': 'http', cookie } })).status, 403);
     assert.equal((await app.send('/api/report', { method: 'POST', headers: { origin: 'https://evil.example', cookie } })).status, 403);
+    assert.equal((await app.send('/api/data/backup/download', { headers: { cookie, 'sec-fetch-site': 'cross-site' } })).status, 403);
     for (const origin of [undefined, 'null', 'https://private.example.evil.example']) {
       assert.equal((await app.send('/auth/login', { method: 'POST', headers: { ...(origin ? { origin } : {}), 'content-type': 'application/x-www-form-urlencoded' }, body: 'email=synthetic&password=synthetic' })).status, 403);
     }
