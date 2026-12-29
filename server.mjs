@@ -12,6 +12,8 @@ import { createProfilesService } from './profiles.mjs';
 import { createBasketballService } from './basketball-service.mjs';
 import { createBasketballResearch } from './basketball-research.mjs';
 import { createBasketballDaily } from './basketball-daily.mjs';
+import { runWindow, evaluationCatalog } from './window-evaluation.mjs';
+import { createForecastRegister } from './forecast-register.mjs';
 import { createDailyOverview } from './daily-overview.mjs';
 import { createNbaOfficial } from './nba-official.mjs';
 import { createBasketballPanel } from './basketball-panel.mjs';
@@ -169,6 +171,8 @@ const basketballPrematch = createBasketballPrematch({ read: basketballResearch.p
 const basketballAnalysis = createBasketballAnalysis({getStore:()=>store,persist,read:basketballResearch.prematchData,prematch:basketballPrematch,playerAnalysis:basketballPlayers});
 const basketballDaily = createBasketballDaily({ getStore: () => store, research: basketballResearch });
 const dailyOverview = createDailyOverview({ getStore: () => store, basketballResearch, basketballDaily, tennisLab });
+const register = createForecastRegister({ getStore: () => store, persist, overview: dailyOverview,
+  football: combinedFootballStore, basketball: basketballResearch.dailyData });
 const profiles = createProfilesService({ getStore: () => store, persist, parseCsvRows, parseCsvDateTime,
   getFootballStore: key => store.leagues[key] ? store : combinedFootballStore(),
   footballCatalog: key => store.leagues[key] ? [catalogEntry(store.leagues[key])] : competitionCatalog(), sportsState: () => sports.state(),
@@ -216,6 +220,7 @@ const researchContext = createResearchContext({ getStore: () => store, persist,
 const basketballReadiness = createBasketballReadiness({ getStore: () => store, persist, read: basketballResearch.prematchData,
   policy: basketball.requestPolicy, trial: () => basketball.state().trial, researchEvaluation: basketballResearch.evaluation });
 const dataControl = createDataControl({ getStore: () => store, persist, backups,
+  onUpdated: () => register.capture({ force: true }),
   basketballReadiness: basketballReadiness.state,
   contextReports: dataContext.current,
   trialAudit: basketball.audit,
@@ -1535,6 +1540,14 @@ async function route(request, response) {
     if (maintenance) throw new HttpError(409, 'Restauracion en curso. Espera antes de consultar o actualizar.');
     if (request.method === 'POST') { activeMutations++; counted = true; }
     const url = new URL(request.url, `http://${HOST}:${PORT}`);
+    if (request.method === 'GET' && url.pathname === '/api/evaluation/catalog') {
+      return sendJson(response, 200, evaluationCatalog(combinedFootballStore(), basketballResearch.dailyData().games, store.sports?.tennis?.datasets));
+    }
+    if (request.method === 'POST' && url.pathname === '/api/evaluation/window') {
+      const body = await readBody(request);
+      return sendJson(response, 200, await runWindow(body, combinedFootballStore(), basketballResearch.dailyData().games, store.sports?.tennis?.datasets));
+    }
+    if (request.method === 'GET' && url.pathname === '/api/forecasts') return sendJson(response, 200, register.evaluation());
     if (request.method === 'GET' && url.pathname === '/api/daily-overview') return sendJson(response, 200, dailyOverview.state(Object.fromEntries(url.searchParams)));
     if (request.method === 'GET' && url.pathname === '/api/daily-overview/evaluation') {
       const sport = url.searchParams.get('sport') || 'basketball', league = url.searchParams.get('league') || 'nba';
@@ -1569,7 +1582,11 @@ async function route(request, response) {
     if (request.method === 'GET' && url.pathname === '/api/data/basketball-readiness') return sendJson(response, 200, basketballReadiness.state());
     if (request.method === 'POST' && url.pathname === '/api/data/basketball-check') return sendJson(response, 200, await basketballReadiness.saveCheck(await readBody(request)));
     if (request.method === 'GET' && url.pathname === '/api/data/progress') return sendJson(response, 200, dataControl.progress());
-    if (request.method === 'POST' && url.pathname === '/api/data/visit') { await readBody(request); return sendJson(response, 202, await dataControl.visit()); }
+    if (request.method === 'POST' && url.pathname === '/api/data/visit') {
+      await readBody(request);
+      await register.capture();
+      return sendJson(response, 202, await dataControl.visit());
+    }
     if (request.method === 'GET' && url.pathname === '/api/data/context/entities') return sendJson(response, 200, dataContext.entities(Object.fromEntries(url.searchParams)));
     if (request.method === 'POST' && url.pathname === '/api/data/context') return sendJson(response, 200, await dataContext.save(await readBody(request)));
     if (request.method === 'POST' && url.pathname === '/api/data/settings') return sendJson(response, 200, await dataControl.settings(await readBody(request)));

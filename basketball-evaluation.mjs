@@ -1,4 +1,5 @@
 import { buildBasketballReport, MODEL_VERSION, HISTORY_RULE, LEAGUES, priorGames, marketOutcome, temperatureProbability, mean, availableTime, periodScores } from './basketball-model.mjs';
+import { basketballTotalLines, basketballSpreadLines } from './public/basketball-scenario-options.js';
 import { gameKey } from './basketball-data.mjs';
 import { evaluate } from './probability-evaluation.mjs';
 export { evaluate };
@@ -20,25 +21,39 @@ export function fitCalibration(rows, trainedThrough, lookback = 20) {
 }
 
 const selectedMarkets = report => report.markets.filter(market => ['home-win', 'total-over', 'spread-home', 'q1-total-over', 'ht-total-over'].includes(market.id));
-export function historicalEvaluation({ matches, league = 'nba', lookback = 20, season }) {
+export function historicalEvaluation({ matches, league = 'nba', lookback = 20, season, allLines = false, start = .7, end = 1 }) {
   const config = LEAGUES[league];
   if (!config) throw new Error('Liga no valida.');
   const all = priorGames(matches, '2100-01-01T00:00:00Z', league);
   const selected = all.filter(game => (!season || game.season === season) && game.timeKnown !== false && !game.date.endsWith('T04:59:59.999Z'));
   if (selected.length < 100) throw new Error('Se requieren al menos 100 resultados para separar aprendizaje y comprobacion historica.');
-  let boundary = Math.floor(selected.length * 0.7);
+  let boundary = Math.floor(selected.length * start);
+  let stop = Math.floor(selected.length * end);
+  while (stop < selected.length && selected[stop - 1].date === selected[stop].date) stop--;
   const splitTime = Date.parse(selected[boundary].date);
   while (boundary > 0 && Date.parse(selected[boundary - 1].date) === splitTime) boundary--;
+  if (stop <= boundary) throw new Error('Sin partidos en este tramo temporal.');
   const calibrationRows = [], validationRows = [], predictions = [];
   const trainedThrough = new Date(Date.parse(selected[boundary].date) - 1).toISOString();
   let calibration = {}, skipped = 0, skippedValidation = 0;
-  for (let index = 0; index < selected.length; index++) {
+  const conditions = new Map();
+  const options = allLines ? { spreadLines: basketballSpreadLines, totalLines: basketballTotalLines(league), quarterLines: basketballTotalLines(league, 'q1'),
+    halfLines: basketballTotalLines(league, 'ht') } : {};
+  for (let index = 0; index < stop; index++) {
     const game = selected[index];
-    if (index === boundary) calibration = fitCalibration(calibrationRows.filter(row => row.availableAt < Date.parse(trainedThrough)), trainedThrough, lookback);
-    const report = buildBasketballReport({ matches: all, league, season: game.season, home: game.home, away: game.away,
+    if (index === boundary) {
+      calibration = fitCalibration(calibrationRows.filter(row => row.availableAt < Date.parse(trainedThrough)), trainedThrough, lookback);
+      for (const fit of Object.values(calibration)) fit.league = league;
+    }
+    const report = buildBasketballReport({ ...options, matches: all, league, season: game.season, home: game.home, away: game.away,
       cutoff: game.date, date: game.date, lookback, neutralSite: game.neutralSite, calibration: index >= boundary ? calibration : undefined });
     const ft = report.meta.periods.ft;
-    if (!ft || ft.homeN < lookback || ft.awayN < lookback) {
+    if (allLines && index >= boundary) for (const market of report.markets) {
+      if (!conditions.has(market.id)) conditions.set(market.id, { label: market.label, rows: [] });
+      const probability = market.probability === null ? null : market.probability / 100;
+      conditions.get(market.id).rows.push({ probability, outcome: marketOutcome(market, game) });
+    }
+    if (!ft || !allLines && (ft.homeN < lookback || ft.awayN < lookback)) {
       skipped++;
       if (index >= boundary) skippedValidation++;
       continue;
@@ -63,8 +78,10 @@ export function historicalEvaluation({ matches, league = 'nba', lookback = 20, s
   const summary = Object.fromEntries(['winner', 'total', 'spread', 'q1-total', 'ht-total'].map(group => [group, evaluate(validationRows.filter(row => row.group === group))]));
   const mae = field => { const rows = predictions.filter(row => field === 'ft' || row.actualPeriods[field] !== null && row.expectedPeriods[field]);
     return round(mean(rows.map(row => Math.abs((field === 'ft' ? row.predictedTotal : row.expectedPeriods[field].total) - (field === 'ft' ? row.total : row.actualPeriods[field]))))); };
-  return { league, season, lookback, version: MODEL_VERSION, historyRule: HISTORY_RULE, calibration, summary, skipped, n: predictions.length,
-    validationCandidates: selected.length - boundary, skippedValidation,
+  const byLine = Object.fromEntries([...conditions].map(([id, entry]) => [id, { label: entry.label,
+    unavailable: entry.rows.filter(row => row.probability === null && row.outcome !== null).length, ...evaluate(entry.rows) }]));
+  return { league, season, lookback, version: MODEL_VERSION, historyRule: HISTORY_RULE, calibration, summary, byLine, skipped, n: predictions.length,
+    validationCandidates: stop - boundary, skippedValidation,
     first: predictions[0]?.date || null, last: predictions.at(-1)?.date || null,
     mae: { ft: mae('ft'), q1: mae('q1'), ht: mae('ht'), baseline: round(mean(predictions.map(row => Math.abs(row.baselineTotal - row.total)))) },
     baseline: evaluate(predictions.map(row => ({ probability: row.baselineProbability, outcome: row.homeWin }))),

@@ -52,6 +52,10 @@ function espnSeason(value) {
 
 function teamStats(competitor) {
   const fields = {
+    fieldGoalsAttempted: 'fieldGoalsAttempted',
+    freeThrowsAttempted: 'freeThrowsAttempted',
+    offensiveRebounds: 'offensiveRebounds',
+    turnovers: 'turnovers',
     rebounds: 'rebounds',
     assists: 'assists',
     threePointFieldGoalsMade: 'threePointersMade',
@@ -78,6 +82,32 @@ export function normalizeNbaPeriods(stats = {}, finalPoints) {
   if (final === null || firstQuarterPoints > final) firstQuarterPoints = null;
   if (final === null || halfTimePoints > final || (firstQuarterPoints !== null && halfTimePoints !== null && halfTimePoints < firstQuarterPoints)) halfTimePoints = null;
   return { firstQuarterPoints, halfTimePoints };
+}
+
+// Apply only to the match already verified against the box score header.
+export function nbaBoxTeamStats(payload, match) {
+  const teams = payload.boxscore?.teams || [];
+  const fields = { fieldGoalsAttempted: ['fieldGoalsAttempted', 'FGA', 'fieldGoalsMade-fieldGoalsAttempted'],
+    freeThrowsAttempted: ['freeThrowsAttempted', 'FTA', 'freeThrowsMade-freeThrowsAttempted'],
+    offensiveRebounds: ['offensiveRebounds', 'OREB'], turnovers: ['turnovers', 'TO'] };
+  const result = {};
+  for (const side of ['home', 'away']) {
+    const matching = teams.filter(row => key(row.team?.displayName) === key(match[side]) && (!row.homeAway || row.homeAway === side));
+    if (matching.length !== 1) return null;
+    const stats = matching[0].statistics || [];
+    const values = {};
+    for (const [field, names] of Object.entries(fields)) {
+      const stat = stats.find(item => names.includes(item.name) || names.includes(item.abbreviation));
+      const raw = stat?.displayValue ?? stat?.value;
+      const pair = String(raw).match(/^(\d+)-(\d+)$/);
+      const value = pair && field.endsWith('Attempted') && Number(pair[1]) <= Number(pair[2])
+        ? Number(pair[2]) : integer(raw);
+      if (value === null || value > 200 || field === 'fieldGoalsAttempted' && value === 0) return null;
+      values[field] = value;
+    }
+    result[side] = values;
+  }
+  return result;
 }
 
 export function parseNbaPlayerBoxscore(payload, match) {

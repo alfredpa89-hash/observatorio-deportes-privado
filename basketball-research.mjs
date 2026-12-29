@@ -93,8 +93,15 @@ export function createBasketballResearch({ getStore, persist, basketball, extern
     for (const game of [...old, ...read().games]) {
       if (!RESEARCH_LEAGUES[game.league] || !validDate(game.date) || game.preseason || nbaExhibition(game) || game.league === 'nba' && !eligibleNba(game.date, game.season, game.phase || 'Regular Season')) continue;
       const key = identity(game);
-      if (map.get(key)?.finished && !game.finished) continue;
-      map.set(key, game);
+      const prior = map.get(key);
+      if (prior?.finished && !game.finished) continue;
+      if (prior?.finished && game.finished && prior.season === game.season &&
+          prior.homePoints === game.homePoints && prior.awayPoints === game.awayPoints) {
+        const stats = Object.fromEntries(['home', 'away'].map(side => [side, {
+          ...prior.stats?.[side], ...Object.fromEntries(Object.entries(game.stats?.[side] || {}).filter(([, value]) => value != null))
+        }]));
+        map.set(key, { ...game, stats, overtime: game.overtime ?? prior.overtime });
+      } else map.set(key, game);
     }
     return [...map.values()].map(game => ({ ...game, periods: game.periods || Object.fromEntries(['home', 'away'].map(side => [side, { ft: game[`${side}Points`] ?? null,
       q1: game.stats?.[side]?.firstQuarterPoints ?? null, q2: null, q3: null, q4: null, ot: null, ht: game.stats?.[side]?.halfTimePoints ?? null }])) })).sort((a, b) => a.date.localeCompare(b.date));

@@ -47,7 +47,8 @@ test('tennis lab HTTP updates free histories, preserves richer fields and isolat
     assert.equal((await post('/api/tennis/player', { playerKey: 'atp:1', lookback: 500 })).status, 400);
     const fixture = await post('/api/tennis/fixtures', { player1Key: 'atp:1', player2Key: 'atp:2', season: '2026', tournament: 'Test Open', category: 'atp-500', surface: 'Hard', bestOf: 3,
       sourceUrl: 'https://example.com/calendar', date: new Date(Date.now() + 6 * 3600000).toISOString() }); assert.equal(fixture.status, 200);
-    const prepared = await post('/api/tennis/daily/prepare', { season: '2026' }); assert.equal(prepared.status, 200); assert.equal(prepared.data.prepared, 1);
+    const date = new Date(Date.parse(fixture.data.date) - 5 * 3600000).toISOString().slice(0, 10);
+    const prepared = await post('/api/tennis/daily/prepare', { season: '2026', date }); assert.equal(prepared.status, 200); assert.equal(prepared.data.prepared, 1);
     const persisted = JSON.parse(await readFile(path.join(directory, 'state.json'), 'utf8'));
     assert.equal(persisted.tennisLab.snapshots.length, 1); assert.ok(persisted.tennisLab.inputs[persisted.tennisLab.snapshots[0].inputHash]);
     assert.equal((await get('/api/tennis/evaluation')).snapshots, 1);

@@ -146,6 +146,8 @@ function leagueRates(matches, metric) {
   return {
     home: mean(pairs.map(pair => pair[0])),
     away: mean(pairs.map(pair => pair[1])),
+    homeScored: pairs.length ? pairs.filter(pair => pair[0] > 0).length / pairs.length : null,
+    awayScored: pairs.length ? pairs.filter(pair => pair[1] > 0).length / pairs.length : null,
     totals: pairs.map(([home, away]) => home + away),
     n: pairs.length,
   };
@@ -211,6 +213,31 @@ function scoreDistribution(homeMean, awayMean) {
     }
   }
   return cells.map(cell => ({ ...cell, mass: cell.mass / totalMass }));
+}
+
+// Pool the host's home games with the visitor's away games, using a league
+// prior. One joint score matrix keeps totals, outcomes and handicaps coherent.
+function halfTimeDistribution(rates, homeHistory, awayHistory, home, away) {
+  const cells = scoreDistribution(rates.home, rates.away);
+  if (!cells || rates.n < MIN_LEAGUE_MATCHES || rates.total === 0) return cells;
+  const venue = (history, team, side) => history
+    .filter(match => teamKey(match[side]) === teamKey(team))
+    .map(match => metricPair(match, 'halfTimeGoals')).filter(pair => pair.every(Number.isFinite));
+  const sample = [...venue(homeHistory, home, 'home'), ...venue(awayHistory, away, 'away')];
+  const chance = (index, prior) => {
+    const scored = sample.filter(pair => pair[index] > 0).length;
+    return (scored + PRIOR_MATCHES * prior) / (sample.length + PRIOR_MATCHES);
+  };
+  const homeScored = chance(0, rates.homeScored), awayScored = chance(1, rates.awayScored);
+  const leagueZero = rates.totals.filter(total => total === 0).length / rates.n;
+  const independentZero = (1 - rates.homeScored) * (1 - rates.awayScored);
+  const zero = Math.min(1, Math.max(0, (1 - homeScored) * (1 - awayScored) + leagueZero - independentZero));
+  const oldZero = cells[0].mass;
+  if (oldZero >= 1) return cells;
+  const adjusted = (oldZero + zero) / 2;
+  for (const cell of cells) cell.mass *= (1 - adjusted) / (1 - oldZero);
+  cells[0].mass = adjusted;
+  return cells;
 }
 
 function scoreProbability(cells, predicate) {
@@ -373,6 +400,7 @@ export function buildReport({
   lookback = 10,
   cutoff = null,
   thresholds = {},
+  baselineHalf = false,
 }) {
   if (!Array.isArray(matches)) throw new TypeError('matches debe ser un arreglo');
   if (!leagueKey || !home || !away || teamKey(home) === teamKey(away)) {
@@ -417,7 +445,8 @@ export function buildReport({
   const goals = projectedRates('goals', leagueReference, homeHistory, awayHistory, home, away);
   const score = scoreDistribution(goals.home, goals.away);
   const halfGoals = projectedRates('halfTimeGoals', leagueReference, homeHistory, awayHistory, home, away);
-  const halfScore = scoreDistribution(halfGoals.home, halfGoals.away);
+  const halfScore = baselineHalf ? scoreDistribution(halfGoals.home, halfGoals.away)
+    : halfTimeDistribution(halfGoals, homeHistory, awayHistory, home, away);
   const markets = [];
 
   const outcomes = [
@@ -508,7 +537,7 @@ export function buildReport({
       };
       const under = probabilityUnder(line);
       const probability = under === null ? null : over ? 1 - under : under;
-      markets.push(createMarket({
+      const market = createMarket({
         group: config.group,
         id: `${config.id}-${over ? 'over' : 'under'}-${line}`,
         label: `${over ? 'Más' : 'Menos'} de ${line} ${config.label}`,
@@ -516,7 +545,12 @@ export function buildReport({
         homeObserved: observed(homeHistory, event),
         awayObserved: observed(awayHistory, event),
         leagueN: rates.n,
-      }));
+      });
+      if (metric === 'halfTimeGoals' && rates.n) {
+        const hits = rates.totals.filter(value => over ? value > line : value < line).length;
+        market.reference = round(100 * hits / rates.n, 1);
+      }
+      markets.push(market);
     };
     for (const line of linesFor(metric, thresholds)) {
       appendThreshold(line, true);
@@ -563,6 +597,19 @@ export function buildReport({
       away: awayHistory.filter(match => metricTotal(match, metric) !== null).length,
     };
   }
+  const metricByGroup = new Map(Object.entries(MARKET_GROUPS).map(([metric, config]) => [config.group, metric]));
+  const dates = new Map();
+  for (const market of markets) {
+    const metric = metricByGroup.get(market.group) || (market.group.endsWith('-1t') ? 'halfTimeGoals' : 'goals');
+    if (!dates.has(metric)) {
+      dates.set(metric, [homeHistory, awayHistory].map(history =>
+        history.find(match => metricTotal(match, metric) !== null)?.date || null));
+    }
+    const [homeDate, awayDate] = dates.get(metric);
+    if (homeDate) market.observed.home.latest = homeDate;
+    if (awayDate) market.observed.away.latest = awayDate;
+
+  }
   const statuses = markets.map(market => market.quality);
   const status = statuses.every(value => value === 'unavailable') ? 'unavailable' :
     statuses.some(value => value !== 'adequate') ? 'limited' : 'adequate';
@@ -586,7 +633,8 @@ export function buildReport({
       lookback: sampleSize,
       cutoff: new Date(cutoffTime).toISOString(),
       leagueReferenceMatches: leagueReference.length,
-      model: 'Conteos suavizados por liga y localía; matriz de goles Poisson',
+      version: baselineHalf ? 'football-v1' : 'football-v2',
+      model: 'Conteos suavizados por liga y localía. Goles con matriz Poisson y ajuste del 0-0 al descanso según la frecuencia de marcar y conceder en casa y fuera.',
     },
     summary: {
       home: teamSummary(homeHistory, home),

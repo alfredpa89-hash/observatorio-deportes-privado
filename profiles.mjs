@@ -37,8 +37,10 @@ function fieldsFor(sport, kind) {
     const shared = footballCountMarkets();
     return footballFields.flatMap(([id, label, lines]) => [
       definition(id, `${label} a favor`, lines), definition(`${id}Against`, `${label} en contra`, lines),
-      definition(`${id}Total`, `${label} del encuentro`, id === 'shots' ? [15.5, 19.5, 23.5, 27.5, 31.5]
-        : [...new Set(shared.filter(market => market.metric === id).map(market => market.line))]),
+      definition(`${id}Total`, `${label} del encuentro`, [...new Set([
+        ...(id === 'shots' ? [15.5, 19.5, 23.5, 27.5, 31.5] : []),
+        ...shared.filter(market => market.metric === id).map(market => market.line),
+      ])].sort((a, b) => a - b)),
     ]);
   }
   if (sport === 'nba') return [definition('points', 'Puntos a favor', [99.5, 109.5, 119.5]),

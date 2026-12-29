@@ -1,6 +1,8 @@
+import { evaluate } from './probability-evaluation.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { SportsError } from './sports.mjs';
 import { buildTennisReport, tennisAvailableTime } from './tennis.mjs';
+import { simulateTennis, tennisSettlement } from './tennis-simulation.mjs';
 import { buildTennisMatchMarkets } from './tennis-match-markets.mjs';
 import { TENNIS_VERSION, TENNIS_WINDOWS, playerKey, normalizeTennisIdentities, tennisValues, rates, mean } from './tennis-stats.mjs';
 
@@ -140,20 +142,31 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
     let matchMarkets;
     try { matchMarkets = buildTennisMatchMarkets({ a, b, matches, bestOf: c.bestOf, handicapLine, winnerProbability: forecast.markets.find(row => row.id === 'player1-win')?.probability }); }
     catch (error) { fail(error.message); }
+    const simulation = simulateTennis({ history: [a.history, b.history], context: matches, keys: [a.player.key, b.player.key],
+      surface: c.surface, bestOf: c.bestOf, category: body.fixtureCategory || c.category, gamesLine });
+    const { gameHandicap, setHandicap, ...simulationInfo } = simulation;
+    if (gameHandicap) {
+      for (const row of matchMarkets.handicaps) row.simulated = gameHandicap(Number(row.playerKey === b.player.key), row.line);
+      for (const row of matchMarkets.setScores.rows) {
+        const score = row.playerKey === a.player.key ? [row.setsWon, row.setsLost] : [row.setsLost, row.setsWon];
+        row.simulated = simulation.scores[score.join('-')] ?? 0;
+      }
+    }
     const scenarios = [];
     for (const [metric, label] of [['firstSetWon', 'Gana primer set'], ['anySetWon', 'Gana al menos un set'], ['tieBreak', 'Hay tie-break']]) {
       for (const player of [a, b]) scenarios.push({ group: 'sets', label: `${player.player.name}: ${label.toLowerCase()}`, ...rates(player.history.map(row => row.bestOf === c.bestOf ? row.values[metric] : null), value => value === 1) });
     }
     for (const [field, label, lines] of [['gameMargin', 'juegos', [-5.5, -3.5, -1.5, 1.5, 3.5, 5.5]], ['setMargin', 'sets', c.bestOf === 3 ? [-1.5, -.5, .5, 1.5] : [-2.5, -1.5, -.5, .5, 1.5, 2.5]]]) {
-      for (const player of [a, b]) for (const line of lines) scenarios.push({ group: 'handicap', label: `${player.player.name} ${line > 0 ? '+' : ''}${line} ${label}`,
+      for (const player of [a, b]) for (const line of lines) scenarios.push({ group: 'handicap', line, side: Number(player === b),
+        simulated: (field === 'gameMargin' ? gameHandicap : setHandicap)?.(Number(player === b), line), label: `${player.player.name} ${line > 0 ? '+' : ''}${line} ${label}`,
         ...rates(player.history.map(row => row.bestOf === c.bestOf ? row.values[field] : null), value => value + line > 0) });
     }
     for (const player of [a, b]) for (let lost = 0; lost < (c.bestOf + 1) / 2; lost++) scenarios.push({ group: 'sets',
       label: `${player.player.name}: gana ${(c.bestOf + 1) / 2}-${lost} en sets`,
       ...rates(player.history.map(row => row.values.setsWon === null || row.values.setsAgainst === null ? null : Number(row.values.setsWon === (c.bestOf + 1) / 2 && row.values.setsAgainst === lost)), value => value === 1) });
-    return { ...c, a, b, estimates: forecast.markets, scenarios, ...matchMarkets,
+    return { ...c, a, b, estimates: forecast.markets, scenarios, ...matchMarkets, simulation: simulationInfo,
       h2h: matches.filter(match => [playerKey(match, 'player1'), playerKey(match, 'player2')].includes(a.player.key) && [playerKey(match, 'player1'), playerKey(match, 'player2')].includes(b.player.key)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, c.lookback),
-      note: 'Elo, totales y marcadores de sets son estimaciones experimentales, sin calibracion. El handicap de juegos y los demas conteos son frecuencias individuales frente a rivales historicos; no equivalen a la probabilidad del duelo. Un jugador puede ganar el partido y perder el handicap de juegos.' };
+      note: 'La simulación usa el saque y la devolución en la superficie seleccionada. Las frecuencias históricas se calculan contra rivales anteriores. Un jugador puede ganar el partido y perder el hándicap de juegos.' };
   }
   function publicUrl(value) {
     let url; try { url = new URL(value); } catch { fail('Incluye una URL publica de la fuente.'); }
@@ -290,30 +303,85 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
       notice: 'Una seleccion por grupo y partido, no apuestas independientes. Pronosticos experimentales, sin calibrar. No se rellenan encuentros ya iniciados.' };
   }
   async function backtest(body = {}) {
-    const c = config(body), matches = eligible(c).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    const c = config(body), history = eligible(c).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    // The comparison panel scores only the selected season, retaining prior seasons as input.
+    const matches = body.readOnly ? history.filter(match => String(match.season) === c.season) : history;
     if (matches.length < 30) fail('Se necesitan al menos treinta resultados para separar historial y validacion.');
     // Keep simultaneous starts and tournament-week dates together, even at the cap.
-    let split = Math.max(Math.floor(matches.length * .7), matches.length - 200);
+    const end = body.earlier === true ? Math.floor(matches.length * .7) : matches.length;
+    let split = Math.max(Math.floor(matches.length * (body.earlier === true ? .4 : .7)), end - 200);
     while (split < matches.length && matches[split - 1].date === matches[split].date) split++;
-    const candidates = matches.slice(split), rows = [], pointErrors = [];
+    let stop = end;
+    while (stop < matches.length && matches[stop - 1].date === matches[stop].date) stop++;
+    const candidates = matches.slice(split, stop), rows = [], pointErrors = [], simulatedErrors = [], pairedErrors = [];
+    const conditions = new Map();
+    function collect(market, match, key, probability, model) {
+      const id = model + '/' + market.id;
+      if (!conditions.has(id)) conditions.set(id, { id: market.id, model, rows: [] });
+      const outcome = tennisSettlement(match, key, market);
+      conditions.get(id).rows.push({ probability: probability == null ? null : probability / 100, outcome });
+    }
     if (!candidates.length) fail('No hay un bloque temporal independiente de hasta 200 encuentros.');
     let skipped = 0;
     for (const match of candidates) {
       // Source files put the winner first; calibration needs an outcome-independent side.
       const first = playerKey(match, 'player1').localeCompare(playerKey(match, 'player2')) < 0;
-      const report = buildTennisReport({ matches, season: c.season, cutoff: match.date, lookback: c.lookback, surface: c.surface, category: c.category, bestOf: match.bestOf,
+      const report = buildTennisReport({ matches: history, season: c.season, cutoff: match.date, lookback: c.lookback, surface: c.surface, category: c.category, bestOf: match.bestOf,
         player1: first ? match.player1 : match.player2, player2: first ? match.player2 : match.player1,
         player1Key: playerKey(match, first ? 'player1' : 'player2'), player2Key: playerKey(match, first ? 'player2' : 'player1'),
         gamesLine: match.bestOf === 5 ? 38.5 : 22.5 });
       const winner = report.markets.find(row => row.id === 'player1-win');
       if (winner?.probability === null || winner?.n < 5) { skipped++; continue; }
       rows.push({ probability: winner.probability, outcome: Number(match.winner === (first ? 1 : 2)) });
+      const keys = [playerKey(match, first ? 'player1' : 'player2'), playerKey(match, first ? 'player2' : 'player1')];
+      const histories = [report.history.home, report.history.away];
+      const past = matches.filter(row => tennisAvailableTime(row) < Date.parse(match.date));
+      const simulation = simulateTennis({ keys, history: histories, context: past, surface: match.surface, category: match.category,
+        bestOf: match.bestOf, gamesLine: report.meta.gamesLine, iterations: 1024 });
+      const [a, b] = keys.map((key, index) => ({ player: { key }, history: histories[index] }));
+      const markets = buildTennisMatchMarkets({ a, b, matches: past, bestOf: match.bestOf, winnerProbability: winner.probability });
+      for (const row of report.markets) collect(row, match, keys[0], row.probability, 'histórico');
+      for (const row of markets.setScores.rows) {
+        const score = (row.playerKey === keys[0] ? [row.setsWon, row.setsLost] : [row.setsLost, row.setsWon]).join('-');
+        const market = { id: 'sets-' + score, score };
+        collect(market, match, keys[0], row.probability, 'Elo');
+        collect(market, match, keys[0], simulation.scores ? simulation.scores[score] ?? 0 : null, 'simulación');
+      }
+      collect(winner, match, keys[0], simulation.winner, 'simulación');
+      for (const direction of ['over', 'under']) {
+        const id = 'games-' + direction + '-' + report.meta.gamesLine;
+        collect({ id }, match, keys[0], simulation.over == null ? null : direction === 'over' ? simulation.over : 100 - simulation.over, 'simulación');
+      }
+      for (const row of markets.handicaps.filter(row => row.playerKey === keys[0])) {
+        collect({ id: 'games-handicap-' + row.line, kind: 'games-handicap', line: row.line }, match, keys[0],
+          simulation.gameHandicap?.(0, row.line), 'simulación');
+      }
+      for (let line = -(match.bestOf - 2) / 2; line <= (match.bestOf - 2) / 2; line++) {
+        collect({ id: 'sets-handicap-' + line, kind: 'sets-handicap', line }, match, keys[0],
+          simulation.setHandicap?.(0, line), 'simulación');
+      }
+      if (Number.isFinite(match.totalGames) && Number.isFinite(simulation.expectedGames) && tennisSettlement(match, keys[0], winner) !== null) {
+        simulatedErrors.push(Math.abs(match.totalGames - simulation.expectedGames));
+      }
       const previous = [...new Map([...report.history.home, ...report.history.away].filter(row => row.bestOf === match.bestOf && Number.isFinite(row.totalGames)).map(row => [row.id, row])).values()];
-      if (Number.isFinite(match.totalGames) && previous.length) pointErrors.push(Math.abs(match.totalGames - mean(previous.map(row => row.totalGames))));
+      if (Number.isFinite(match.totalGames) && previous.length) {
+        const error = Math.abs(match.totalGames - mean(previous.map(row => row.totalGames)));
+        pointErrors.push(error);
+        if (Number.isFinite(simulation.expectedGames) && tennisSettlement(match, keys[0], winner) !== null) pairedErrors.push(error);
+      }
     }
-    const result = { at: clock(), version: TENNIS_VERSION, sideRule: 'stable-player-id', config: c, split, candidates: candidates.length, skipped, ...metrics(rows), gamesMAE: mean(pointErrors), gamesN: pointErrors.length,
+    const byCondition = [...conditions.values()].map(({ id, model, rows }) => ({
+      id, model, unavailable: rows.filter(row => row.probability === null).length, ...evaluate(rows)
+    }));
+    const result = { first: candidates[0].date, last: candidates.at(-1).date, byCondition, simulatedGamesMAE: mean(simulatedErrors), simulatedGamesN: simulatedErrors.length,
+      pairedGamesMAE: mean(pairedErrors),
+      at: clock(), version: TENNIS_VERSION, sideRule: 'stable-player-id', config: c, split, candidates: candidates.length, skipped, ...metrics(rows), gamesMAE: mean(pointErrors), gamesN: pointErrors.length,
       note: 'Validacion temporal sobre el 30 % final (maximo 200 encuentros). Cada caso usa solo resultados disponibles antes de su fecha; las semanas usan margen conservador. Sin ajuste de parametros ni calibracion. Referencia de ganador 50 %: Brier 0.25 y log loss 0.6931. No demuestra rentabilidad.' };
-    writable().evaluations.push(result); await persist(); return result;
+    if (!body.readOnly) {
+      writable().evaluations.push(result);
+      await persist();
+    }
+    return result;
   }
   async function refresh(body = {}) { const result = await sports.load({ sport: 'tennis', season: config(body).season, freshness: body.freshness === true }); return { warning: result.warning, state: coverage(body) }; }
   return { coverage, profile, comparison, addFixture, removeFixture, saveAvailability, prepare, daily, evaluation, backtest, refresh };

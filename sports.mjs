@@ -1,6 +1,7 @@
-import { NBA_SOURCE, parseNbaSchedule, buildNbaReport, parseNbaPlayerBoxscore, normalizeNbaPeriods, validMatch } from './nba.mjs';
+import { NBA_SOURCE, parseNbaSchedule, buildNbaReport, parseNbaPlayerBoxscore, nbaBoxTeamStats, normalizeNbaPeriods, validMatch } from './nba.mjs';
 import { TENNIS_SOURCE, parseTennisCsv, buildTennisReport } from './tennis.mjs';
 import { buildBasketballReport } from './basketball-model.mjs';
+import { focusedTeams, focusedHistory } from './basketball-focus.mjs';
 import { normalizeTennisIdentities } from './tennis-stats.mjs';
 
 const NBA_URL = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard';
@@ -125,6 +126,20 @@ export function createSportsService({ getStore, persist, parseCsvRows, parseCsvD
       result.matches = unique([...previous.matches, ...result.matches]);
       const completed = new Set(result.matches.map(match => match.id));
       result.fixtures = unique([...(previous.fixtures || []), ...result.fixtures]).filter(match => !completed.has(match.id));
+    }
+    // A schedule refresh may carry fewer statistics than a verified box score.
+    for (const match of result.matches) {
+      const previousGame = savedMatches.get(String(match.id));
+      if (!previousGame || previousGame.date !== match.date || previousGame.home !== match.home || previousGame.away !== match.away ||
+          previousGame.homePoints !== match.homePoints || previousGame.awayPoints !== match.awayPoints) continue;
+      for (const side of ['home', 'away']) {
+        const fields = previousGame.stats?.[side] || {};
+        for (const field of ['fieldGoalsAttempted', 'freeThrowsAttempted', 'offensiveRebounds', 'turnovers']) {
+          if (match.stats?.[side]?.[field] == null && Number.isInteger(fields[field])) {
+            ((match.stats ||= {})[side] ||= {})[field] = fields[field];
+          }
+        }
+      }
     }
     const completedIds = new Set(result.matches.map(match => String(match.id)));
     result.fixtures = result.fixtures.filter(match => !completedIds.has(String(match.id)));
@@ -273,7 +288,7 @@ export function createSportsService({ getStore, persist, parseCsvRows, parseCsvD
     const depth = Number(body.lookback ?? 10);
     if (![5, 10, 15, 20, 25, 30].includes(depth)) throw new SportsError(400, 'Selecciona 5, 10, 15, 20, 25 o 30 partidos.');
     if (!['all', 'home', 'away'].includes(body.venue || 'all')) throw new SportsError(400, 'Condición no válida.');
-    const time = Math.min(Date.parse(cutoff(body.cutoff)), Date.now());
+    const time = Math.min(Date.parse(cutoff(body.cutoff)), now().getTime());
     const matches = history('nba', season).filter(match => validMatch(match) && Date.parse(match.date) < time &&
       [match.home, match.away].includes(team) && (!body.venue || body.venue === 'all' || match[body.venue] === team))
       .sort((a, b) => b.date.localeCompare(a.date)).slice(0, depth);
@@ -289,9 +304,16 @@ export function createSportsService({ getStore, persist, parseCsvRows, parseCsvD
         warnings.push(`${match.id}: el resultado CSV no tiene un identificador ESPN.`); continue;
       }
       try {
-        const parsed = parseNbaPlayerBoxscore(JSON.parse(await fetchText(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${match.id}`)), match);
+        const payload = JSON.parse(await fetchText(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${match.id}`));
+        const parsed = parseNbaPlayerBoxscore(payload, match);
         if (!parsed.length) throw new Error('Sin registros individuales disponibles.');
-        const checkedAt=new Date().toISOString();records.push(...parsed.map(row=>({...row,fetchedAt:checkedAt})));cached.add(String(match.id));
+        const totals = nbaBoxTeamStats(payload, match);
+        if (totals) {
+          for (const side of ['home', 'away']) Object.assign(((match.stats ||= {})[side] ||= {}), totals[side]);
+        }
+        const checkedAt=now().toISOString();
+        (store.nbaTeamChecks ||= {})[String(match.id)] = checkedAt;
+        records.push(...parsed.map(row=>({...row,fetchedAt:checkedAt})));cached.add(String(match.id));
         (store.nbaPlayerChecks ||= {})[String(match.id)]=checkedAt;downloaded++;
       } catch (error) { warnings.push(`${match.id}: ${error.message}`); }
     }
@@ -307,18 +329,28 @@ export function createSportsService({ getStore, persist, parseCsvRows, parseCsvD
       warning: warnings.length ? `${warnings.length} partidos sin box score; puedes completar con CSV.` : null };
   }
   async function loadNbaDailyPlayers({season}) {
-    const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Guayaquil',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    const current = now(), time = current.getTime();
+    const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Guayaquil',year:'numeric',month:'2-digit',day:'2-digit'}).format(current);
     const from=Date.parse(`${day}T00:00:00-05:00`)-2*86400000;
-    const recent=history('nba',season).filter(game=>validMatch(game)&&Date.parse(game.date)>=from&&Date.parse(game.date)+6*3600000<Date.now());
-    const cached=new Set(getStore().nbaPlayerBoxscores||[]),checks=getStore().nbaPlayerChecks||{};
-    const pendingGames=recent.filter(game=>!cached.has(String(game.id))||!checks[String(game.id)]||Date.now()-Date.parse(checks[String(game.id)])>86400000).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,4);
+    const finals = history('nba', season).filter(game => validMatch(game) && Date.parse(game.date) + 6 * 3600000 < time);
+    const recent = finals.filter(game => Date.parse(game.date) >= from);
+    const cached = new Set(getStore().nbaPlayerBoxscores || []);
+    const checks = getStore().nbaPlayerChecks ||= {};
+    const participants = focusedTeams(calendar('nba', season), current);
+    const focused = focusedHistory(finals, participants, current).filter(game => game.source === NBA_SOURCE.id);
+    const storeChecked = game => getStore().nbaTeamChecks?.[String(game.id)] != null;
+    const incomplete = game => !cached.has(String(game.id)) || !checks[String(game.id)] ||
+      (game.overtime === false && !game.stats?.home?.fieldGoalsAttempted && !storeChecked(game)) ||
+      (Date.parse(game.date) >= from && time - Date.parse(checks[String(game.id)]) > 86400000);
+    const candidates = unique([...recent, ...focused]).filter(incomplete).sort((a,b) => b.date.localeCompare(a.date));
+    const pendingGames = candidates.slice(0, 4);
     let imported=0,downloaded=0;const warnings=[];
     for(const game of pendingGames) {
-      try {const result=await loadNbaPlayers({sport:'nba',season,team:game.home,lookback:30,maxGames:1,onlyMatchIds:[game.id],refreshRecent:true,cutoff:new Date().toISOString()});imported+=result.imported;downloaded+=result.downloaded;}
+      try {const result=await loadNbaPlayers({sport:'nba',season,team:game.home,lookback:30,maxGames:1,onlyMatchIds:[game.id],refreshRecent:true,cutoff:current.toISOString()});imported+=result.imported;downloaded+=result.downloaded;}
       catch {warnings.push(`${game.home}: participaciones pendientes; se conserva el historial.`);}
     }
-    const remaining=new Set(getStore().nbaPlayerBoxscores||[]),updatedChecks=getStore().nbaPlayerChecks||{};
-    return {imported,completed:downloaded,pending:recent.filter(game=>!remaining.has(String(game.id))||!updatedChecks[String(game.id)]||Date.now()-Date.parse(updatedChecks[String(game.id)])>86400000).length,warning:warnings.join(' ')||null};
+    for (const id of getStore().nbaPlayerBoxscores || []) cached.add(id);
+    return { imported, completed: downloaded, pending: candidates.filter(incomplete).length, warning: warnings.join(' ') || null };
   }
   return { state, load, importCsv, report, list, addFixture, removeFixture, loadNbaPlayers, loadNbaDailyPlayers };
 }

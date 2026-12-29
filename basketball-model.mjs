@@ -120,7 +120,7 @@ function periodForecast(games, home, away, depth, date, period, neutral) {
   if (period === 'ft') {
     const paceRows = rows => rows.flatMap(game => {
       const h = possession(game.stats?.home), a = possession(game.stats?.away);
-      if (h === null || a === null || game.overtime) return [];
+      if (h === null || a === null || game.overtime || game.overtime == null && game.source === 'espn-nba') return [];
       const atHome = game.home === (rows === homeRows ? home : away), possessions = (h + a) / 2;
       return [{ possessions, attack: (atHome ? game.homePoints : game.awayPoints) / possessions,
         defense: (atHome ? game.awayPoints : game.homePoints) / possessions }];
@@ -153,6 +153,10 @@ export function buildBasketballReport(options = {}) {
   if (Date.parse(date) < Date.parse(cutoff)) throw new Error('El encuentro no puede ser anterior al corte.');
   const games = priorGames((options.matches || []).filter(game => !options.season || !game.season || game.season <= options.season), cutoff, league);
   const totalLine = options.totalLine ?? config.total, spreadLine = options.spreadLine ?? -3.5;
+  const extraSpreads = options.spreadLines || [];
+  if (!Array.isArray(extraSpreads) || extraSpreads.length > 40 || extraSpreads.some(line => !Number.isFinite(line) || Math.abs(line) > 100 || !Number.isInteger(line * 2))) {
+    throw new Error('Líneas de hándicap no válidas.');
+  }
   const quarterLine = options.quarterLine ?? config.quarter, halfLine = options.halfLine ?? config.half;
   const extraLines = { ft: options.totalLines || [], q1: options.quarterLines || [], ht: options.halfLines || [] };
   for (const lines of Object.values(extraLines)) if (!Array.isArray(lines) || lines.length > 40 || lines.some(line => typeof line !== 'number' || !Number.isFinite(line) || line <= 0 || line >= 500 || line % 1 !== 0.5))
@@ -165,8 +169,8 @@ export function buildBasketballReport(options = {}) {
   const add = (id, label, group, raw, spec, n, complement = false) => {
     const calibration = options.calibration?.[group];
     const referenceLine = { total: config.total, spread: -3.5, 'q1-total': config.quarter, 'ht-total': config.half }[group];
-    const matchesLine = spec.type === 'winner' || (group === 'spread' ? Number(spreadLine) === referenceLine : spec.line === referenceLine);
-    const eligible = calibration && calibration.n >= 100 && Number.isFinite(calibration.temperature) && calibration.temperature > 0 &&
+    const matchesLine = spec.type === 'winner' || (group === 'spread' ? (spec.side === 'away' ? -spec.line : spec.line) === referenceLine : spec.line === referenceLine);
+    const eligible = calibration && (!calibration.league || calibration.league === league) && calibration.n >= 100 && Number.isFinite(calibration.temperature) && calibration.temperature > 0 &&
       calibration.lookback === lookback && matchesLine && (calibration.historyRule === HISTORY_RULE || (!calibration.historyRule && spec.period === 'ft')) &&
       Date.parse(calibration.trainedThrough) < Date.parse(cutoff) && calibration.version === MODEL_VERSION;
     const p = raw === null ? null : eligible ? temperatureProbability(raw, calibration.temperature) : raw;
@@ -197,14 +201,15 @@ export function buildBasketballReport(options = {}) {
       add(`${id}-over`, `Over ${selectedLine} puntos${suffix}`, group, p, { type: 'total', period, line: selectedLine, direction: 'over' }, n);
       add(`${id}-under`, `Under ${selectedLine} puntos${suffix}`, group, p, { type: 'total', period, line: selectedLine, direction: 'under' }, n, true);
     }
-    if (period === 'ft') {
-      const boundary = -Number(spreadLine);
+    if (period === 'ft') for (const line of new Set([Number(spreadLine), ...extraSpreads])) {
+      const boundary = -line;
+      const prefix = line === Number(spreadLine) ? 'spread' : 'spread-' + line;
       // At zero handicap, a final score including overtime settles as a win or loss.
       const p = !f ? null : boundary === 0 ? cdf(f.margin / f.marginSd) : 1 - cdf((Math.floor(boundary) + 0.5 - f.margin) / f.marginSd);
-      const push = f && Number.isInteger(Number(spreadLine)) && Number(spreadLine) !== 0 ? cdf((boundary + 0.5 - f.margin) / f.marginSd) - cdf((boundary - 0.5 - f.margin) / f.marginSd) : 0;
-      add('spread-home', `Local ${spreadLine >= 0 ? '+' : ''}${spreadLine}${suffix}`, 'spread', p, { type: 'spread', period, side: 'home', line: Number(spreadLine) }, n);
-      add('spread-away', `Visitante ${-spreadLine >= 0 ? '+' : ''}${-spreadLine}${suffix}`, 'spread', f ? 1 - p - push : null, { type: 'spread', period, side: 'away', line: -Number(spreadLine) }, n);
-      if (push) for (const m of markets.filter(m => m.group === 'spread')) { m.probability = m.rawProbability; m.calibrated = false; m.pushProbability = round(push * 100); }
+      const push = f && Number.isInteger(line) && line !== 0 ? cdf((boundary + 0.5 - f.margin) / f.marginSd) - cdf((boundary - 0.5 - f.margin) / f.marginSd) : 0;
+      add(prefix + '-home', `Local ${line >= 0 ? '+' : ''}${line}${suffix}`, 'spread', p, { type: 'spread', period, side: 'home', line }, n);
+      add(prefix + '-away', `Visitante ${-line >= 0 ? '+' : ''}${-line}${suffix}`, 'spread', f ? 1 - p - push : null, { type: 'spread', period, side: 'away', line: -line }, n);
+      if (push) for (const m of markets.slice(-2)) { m.probability = m.rawProbability; m.calibrated = false; m.pushProbability = round(push * 100); }
     }
   }
   const f = predictions.ft;
@@ -217,11 +222,12 @@ export function buildBasketballReport(options = {}) {
     if (!market.observed) market.observed = Object.fromEntries(['home', 'away'].map(side => {
       const pairs = base.history[side].map(game => {
         const pair = periodScores(game, market.spec.period);
-        if (!pair || market.spec.type !== 'winner') return pair;
+        if (!pair || market.spec.type === 'total') return pair;
         const teamPlayedHome = game.home === options[side];
         return teamPlayedHome === (side === 'home') ? pair : [pair[1], pair[0]];
       }).filter(Boolean);
       const hits = pairs.filter(([h, a]) => {
+        if (market.spec.type === 'spread') return (market.spec.side === 'home' ? h - a : a - h) + market.spec.line > 0;
         if (market.spec.type === 'winner') return market.spec.side === 'home' ? h > a : market.spec.side === 'away' ? a > h : h === a;
         return market.spec.direction === 'over' ? h + a > market.spec.line : h + a < market.spec.line;
       });
@@ -258,11 +264,18 @@ export function forecastPlayer({ records = [], league = 'nba', season, team, pla
   const weights = usable.map((row, index) => 0.95 ** (usable.length - 1 - index));
   const rate = usable.length ? usable.reduce((sum, row, index) => sum + weights[index] * row.values[metric], 0) / usable.reduce((sum, row, index) => sum + weights[index] * row.minutes, 0) : null;
   const expected = usable.length >= 5 && status !== 'out' ? rate * minutes : null;
-  const deviation = usable.length >= 5 ? Math.sqrt(Math.max(metric === 'threes' ? 1 : 4, variance(usable.map(row => row.values[metric])) || 0)) * Math.sqrt(1 + 1 / usable.length) : null;
+  const minutesSd = usable.length >= 5 ? Math.sqrt(variance(usable.map(row => row.minutes))) : null;
+  // Estimate the variation in production at fixed minutes separately from
+  // uncertainty in the rotation. A declared projection is a fixed scenario.
+  const fixedMinutes = projectedMinutes !== undefined && projectedMinutes !== '';
+  const residuals = usable.map(row => row.values[metric] - rate * row.minutes);
+  const minutesVariance = fixedMinutes ? 0 : (rate * minutesSd) ** 2;
+  const deviation = usable.length >= 5
+    ? Math.sqrt(Math.max(metric === 'threes' ? 1 : 4, variance(residuals) + minutesVariance)) * Math.sqrt(1 + 1 / usable.length) : null;
   const over = expected === null ? null : round(100 * (1 - cdf((line - expected) / deviation)));
-  return { player, team, league, metric, line: Number(line), n: usable.length, history: selected,
+  return { version: 'player-minutes-v2', player, team, league, metric, line: Number(line), n: usable.length, history: selected,
     average: round(mean(usable.map(row => row.values[metric]))), averageMinutes: round(mean(selected.map(row => row.minutes))),
-    projectedMinutes: round(minutes), expected: round(expected), over, under: over === null ? null : round(100 - over), status,
+    projectedMinutes: round(minutes), minutesSd: round(minutesSd), perMinute: rate, expected: round(expected), over, under: over === null ? null : round(100 - over), status,
     conditionalOnPlaying: true, calibrated: false,
     note: status === 'out' ? 'Jugador marcado como baja: sin pronostico.' : 'Probabilidades experimentales condicionadas a jugar; sin alineacion verificada. Minutos proyectados no son minutos confirmados.' };
 }

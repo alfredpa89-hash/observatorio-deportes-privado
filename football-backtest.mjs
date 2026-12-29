@@ -7,7 +7,7 @@ const counts = new Map(footballCountMarkets().map(row => [row.id, row]));
 const result = ([home, away]) => home > away ? 'home' : home < away ? 'away' : 'draw';
 const average = values => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 
-function settle(match, market) {
+export function settleFootball(match, market) {
   const count = counts.get(market.id);
   if (count) {
     const total = metricTotal(match, count.metric);
@@ -44,7 +44,7 @@ function scoreResults(rows, field) {
 // Offline replay. Each event is forecast once, from the same model as the app.
 // The reference uses only earlier results in the target season, with one
 // pseudo-observation per outcome. No API calls, persistence or tuning.
-export function footballBacktest({ matches, leagueKey, season, lookback = 20 }) {
+export function footballBacktest({ matches, leagueKey, season, lookback = 20, baselineHalf = false, condition = null, start = .7, end = 1 }) {
   if (!leagueKey || !season || !Array.isArray(matches)) throw new TypeError('Se requieren liga, temporada e historial.');
   const history = matches.filter(row => row.leagueKey === leagueKey && isFinished(row) && Number.isFinite(footballAvailableTime(row)));
   const selected = history.filter(row => String(row.season) === String(season) && row.timeKnown !== false &&
@@ -59,11 +59,13 @@ export function footballBacktest({ matches, leagueKey, season, lookback = 20 }) 
     ids.add(id);
     fixtures.add(key);
   }
-  const splitTime = Date.parse(selected[Math.floor(selected.length * 0.7)].date);
-  const candidates = selected.filter(row => Date.parse(row.date) >= splitTime);
+  const splitTime = Date.parse(selected[Math.floor(selected.length * start)].date);
+  const stopTime = end === 1 ? Infinity : Date.parse(selected[Math.floor(selected.length * end)].date);
+  const candidates = selected.filter(row => Date.parse(row.date) >= splitTime && Date.parse(row.date) < stopTime);
+  if (!candidates.length) throw new RangeError('Sin partidos en este tramo temporal.');
   const rows = [], conditions = new Map();
   for (const match of candidates) {
-    const report = buildReport({ matches: history, leagueKey, season, lookback, home: match.home, away: match.away, cutoff: match.date });
+    const report = buildReport({ matches: history, leagueKey, season, lookback, home: match.home, away: match.away, cutoff: match.date, baselineHalf });
     const past = history.filter(row => String(row.season) === String(season) && footballAvailableTime(row) < Date.parse(match.date));
     const frequencies = [1, 1, 1];
     for (const row of past) frequencies[outcomes.indexOf(result(metricPair(row, 'goals')))]++;
@@ -73,15 +75,16 @@ export function footballBacktest({ matches, leagueKey, season, lookback = 20 }) 
       actual: outcomes.indexOf(result(metricPair(match, 'goals'))),
     });
     for (const market of report.markets) {
-      if (!conditions.has(market.id)) conditions.set(market.id, { model: [], reference: [], unavailable: 0, missing: 0, settlements: {} });
+      if (condition && market.id !== condition) continue;
+      if (!conditions.has(market.id)) conditions.set(market.id, { label: market.label, model: [], reference: [], unavailable: 0, missing: 0, settlements: {} });
       const entry = conditions.get(market.id);
-      const actual = settle(match, market);
+      const actual = settleFootball(match, market);
       if (actual === null) { entry.missing++; continue; }
       if (!Number.isFinite(market.probability)) { entry.unavailable++; continue; }
       // Asian markets display full-win probability. Score the five-way
       // distribution separately so refunds and partial results stay visible.
       const asian = market.handicapKind === 'asian';
-      const previous = past.map(row => settle(row, market)).filter(value => value !== null);
+      const previous = past.map(row => settleFootball(row, market)).filter(value => value !== null);
       const hits = previous.filter(value => value === (asian ? 'fullWin' : 1)).length;
       entry.model.push({ probability: market.probability / 100, outcome: asian ? Number(actual === 'fullWin') : actual });
       entry.reference.push({ probability: (hits + 1) / (previous.length + (asian ? 5 : 2)), outcome: entry.model.at(-1).outcome });
@@ -97,7 +100,7 @@ export function footballBacktest({ matches, leagueKey, season, lookback = 20 }) 
     }
   }
   const byCondition = Object.fromEntries([...conditions].map(([id, entry]) => [id, {
-    missing: entry.missing, unavailable: entry.unavailable, model: evaluate(entry.model), reference: evaluate(entry.reference),
+    label: entry.label, missing: entry.missing, unavailable: entry.unavailable, model: evaluate(entry.model), reference: evaluate(entry.reference),
     ...(entry.distributions && { settlements: entry.settlements, distribution: {
       model: scoreResults(entry.distributions, 'model'), reference: scoreResults(entry.distributions, 'reference'),
     } }),

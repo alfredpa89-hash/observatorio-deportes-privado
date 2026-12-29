@@ -47,7 +47,7 @@ export function planDataJobs(store, { basketballConnected, footballConnected, fo
   return jobs;
 }
 
-export function createDataControl({ getStore, persist, connections, policies, basketballData, handlers, backups, contextReports = () => [], trialAudit = () => null, basketballReadiness = () => null, now = () => new Date() }) {
+export function createDataControl({ getStore, persist, connections, policies, basketballData, handlers, backups, contextReports = () => [], trialAudit = () => null, basketballReadiness = () => null, onUpdated = async () => {}, now = () => new Date() }) {
   let running = null, visiting = null, pauseRequested = false, recoveredControl;
   const clock = () => now().toISOString();
   const data = () => {
@@ -167,6 +167,7 @@ export function createDataControl({ getStore, persist, connections, policies, ba
       const results = await Promise.allSettled(lanes.map(async lane => { for (const job of lane) await execute(job); }));
       const failed = results.find(result => result.status === 'rejected');
       if (failed) throw failed.reason;
+      if (completed && !freshness && !pauseRequested) await onUpdated();
       data().lastCycle = clock(); await persist(); return { completed, processed: processedIds.length, processedIds, paused: pauseRequested };
     });
     try { return await running; } finally { running = null; }
@@ -221,6 +222,7 @@ export function createDataControl({ getStore, persist, connections, policies, ba
           remaining = remaining.filter(id => !record.processedIds.includes(id));
         }
       }
+      if (!pauseRequested) await onUpdated();
       record.finishedAt = clock(); record.phase = pauseRequested ? 'paused' : record.processedIds.length < record.jobIds.length || required.some(job => job.issue || job.result?.warning || job.result?.pending > 0) ? 'partial' : 'checked'; await persist();
     }).catch(async error => {
       data().visit.phase = 'error'; data().visit.finishedAt = clock(); data().visit.failure = sanitize(error);

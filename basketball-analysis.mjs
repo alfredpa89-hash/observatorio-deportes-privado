@@ -44,7 +44,8 @@ export function createBasketballAnalysis({getStore,persist,read,prematch,playerA
       const playerOptions={records:playerRecords,league:'nba',season:config.season,team:player.team,player:player.name,cutoff,lookback:config.lookback,
         status:status==='minutes_limit'?'active':status,line:Number(spec.line),metric:spec.metric};
       projection=forecastPlayer(playerOptions);
-      if(status==='minutes_limit'&&finite(latest.minutesLimit)&&latest.minutesLimit<projection.projectedMinutes)
+      if(status==='minutes_limit'&&latest.minutesLimit===0) projection=forecastPlayer({...playerOptions,status:'out'});
+      else if(status==='minutes_limit'&&finite(latest.minutesLimit)&&latest.minutesLimit<projection.projectedMinutes)
         projection=forecastPlayer({...playerOptions,projectedMinutes:latest.minutesLimit});
       Object.assign(spec,{line:Number(spec.line),period:'ft',team:player.team,player:player.name});
       history=projection.history;
@@ -53,6 +54,7 @@ export function createBasketballAnalysis({getStore,persist,read,prematch,playerA
       evidence=basketballEvidence({history,validHistory:history.filter(row=>finite(row.values?.[spec.metric])),...config,kind:'player',availability:status});
       market.observed={player:{n:evidence.n,hits:history.filter(row=>finite(row.values?.[spec.metric])&&(spec.direction==='over'?row.values[spec.metric]>spec.line:row.values[spec.metric]<spec.line)).length}};
       if(status!=='active'&&status!=='minutes_limit') reasons.push(status==='out'?'Baja reportada: sin proyeccion individual.':'Participacion o minutos sin confirmar.');
+      if(projection.minutesSd>5) reasons.push('El tiempo de juego cambia mucho entre partidos. Revisa la rotación antes de interpretar esta línea.');
       if(status==='minutes_limit') reasons.push('Proyeccion condicionada al limite reportado; participacion sujeta a cambios.');
     } else {
       if(!['total','winner','spread'].includes(spec.type)||!['ft','q1','ht'].includes(spec.period)) fail('Condicion de equipo no valida.');
@@ -96,7 +98,7 @@ export function createBasketballAnalysis({getStore,persist,read,prematch,playerA
     if(data().snapshots.length>=300) fail('Archivo de simulaciones completo; exporta y revisa el almacenamiento antes de ampliar.');
     const inputs={contextHash,players:analysis.playerRecords,availability:analysis.availability};
     const snapshot={id:randomUUID(),idempotencyKey:key,requestHash,createdAt:analysis.cutoff,fixture:analysis.fixture,spec:analysis.market.spec,
-      label:analysis.market.label,probability:analysis.market.probability,pushProbability:analysis.market.pushProbability||0,quote:analysis.quote,marketKey:analysis.marketKey,version:MODEL_VERSION,lookback:analysis.lookback,
+      label:analysis.market.label,probability:analysis.market.probability,pushProbability:analysis.market.pushProbability||0,quote:analysis.quote,marketKey:analysis.marketKey,version:analysis.projection?.version || MODEL_VERSION,lookback:analysis.lookback,
       status:analysis.status,historyRule:HISTORY_RULE,evidence:analysis.evidence,inputs,inputHash:hash(inputs)};
     snapshot.integrity=hash(snapshot);const archive=writable();
     const extra=(archive.contexts[contextHash]?0:Buffer.byteLength(JSON.stringify(context)))+Buffer.byteLength(JSON.stringify(snapshot));
