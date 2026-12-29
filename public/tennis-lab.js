@@ -77,7 +77,7 @@ const profileResult = el('div'), profileTitle = el('h3'), profileKpis = el('div'
 panels.individual.append(profileForm, profileResult); profileResult.append(profileTitle, profileKpis, warnings);
 const summaryTable = table(profileResult, 'Produccion individual', ['Estadistica', 'Media', 'Con datos', 'Sin datos']);
 const ratiosTable = table(profileResult, 'Servicio y devolucion', ['Indicador', 'Porcentaje', 'Cumplidos / oportunidades', 'Partidos con par', 'Sin par completo']);
-const lineTable = table(profileResult, 'Over y under / frecuencia historica', ['Escenario', 'Cumplidos / con datos', 'Frecuencia', 'Intervalo 95 %', 'Sin datos']);
+const lineTable = table(profileResult, 'Over y under / frecuencia historica', ['Escenario', 'Simulación', 'Cumplidos / con datos', 'Frecuencia', 'Intervalo 95 %', 'Sin datos']);
 const rangeTable = table(profileResult, 'Intervalos del jugador', ['Rango', 'Cumplidos / con datos', 'Frecuencia', 'Intervalo 95 %', 'Sin datos']);
 const contextHeading = el('h3', 'Contexto del jugador'), contextKpis = el('div', '', 'basket-kpis'), availabilityNote = el('p', '', 'calendar-note'); profileResult.append(contextHeading, contextKpis, availabilityNote);
 const historyTable = table(profileResult, 'Historial de la muestra', ['Fecha / precision', 'Rival', 'Torneo', 'Superficie', 'Resultado', 'Marcador', 'Aces', 'D. faltas', 'Quiebres']);
@@ -89,15 +89,15 @@ const customHandicap = field(compareForm, 'Otra linea de handicap (opcional)', n
 const compareButton = button('Comparar prepartido', 'git-compare-arrows', true); compareButton.type = 'submit'; compareForm.append(compareButton);
 const compareResult = el('div'); compareResult.hidden = true; panels.comparison.append(compareForm, compareResult);
 const compareTitle = el('h3'), compareNote = el('p', '', 'calendar-note'); compareResult.append(compareTitle, compareNote);
-const scoreTable = table(compareResult, 'Marcador de sets / estimacion experimental', ['Marcador final', 'Probabilidad estimada', 'Ganador: historial', 'Rival: sufrio ese marcador']);
+const scoreTable = table(compareResult, 'Marcador de sets / estimacion experimental', ['Marcador final', 'Elo', 'Simulación', 'Ganador: historial', 'Rival: sufrio ese marcador']);
 const scoreNote = el('p', '', 'calendar-note'), scoreMethod = el('details', '', 'method-details'), scoreMethodText = el('p', '', 'calendar-note');
 scoreMethod.append(el('summary', 'Como se estiman los marcadores de sets'), scoreMethodText); compareResult.append(scoreNote, scoreMethod);
 const handicapNote = el('p', '', 'calendar-note'); compareResult.append(el('h3', 'Handicap de juegos / linea seleccionada'), handicapNote);
-const handicapTable = table(compareResult, '', ['Escenario', 'Condicion', 'Cumplidos / con datos', 'Frecuencia historica', 'Intervalo 95 %', 'Sin datos']);
+const handicapTable = table(compareResult, '', ['Escenario', 'Condición', 'Simulación', 'Cumplidos / con datos', 'Frecuencia histórica', 'Intervalo 95 %', 'Sin datos']);
 const moreHandicaps = el('details', '', 'method-details'); moreHandicaps.append(el('summary', 'Ver todas las lineas de handicap de juegos'));
-const handicapLinesTable = table(moreHandicaps, '', ['Escenario', 'Cumplidos / con datos', 'Frecuencia historica', 'Intervalo 95 %', 'Sin datos']); compareResult.append(moreHandicaps);
+const handicapLinesTable = table(moreHandicaps, '', ['Escenario', 'Simulación', 'Cumplidos / con datos', 'Frecuencia histórica', 'Intervalo 95 %', 'Sin datos']); compareResult.append(moreHandicaps);
 const compareStats = table(compareResult, 'Rendimiento y contexto', ['Indicador', 'Jugador A', 'Jugador B']);
-const estimatesTable = table(compareResult, 'Estimaciones experimentales / sin calibracion', ['Escenario', 'Estimacion', 'Muestra A / B', 'Contexto']);
+const estimatesTable = table(compareResult, 'Estimaciones experimentales / sin calibracion', ['Escenario', 'Estimación', 'Historial A / B', 'Contexto']);
 const scenariosTable = table(compareResult, 'Primer set y handicap de sets / frecuencias historicas', ['Escenario', 'Cumplidos / con datos', 'Frecuencia', 'Intervalo 95 %', 'Sin datos']);
 const h2h = table(compareResult, 'Enfrentamientos directos', ['Fecha / precision', 'Jugador A', 'Jugador B', 'Marcador', 'Superficie']);
 
@@ -198,21 +198,24 @@ async function compare() {
   matchTrace.show([result.a, result.b].map(item => ({ history: item.history, requested: item.lookback, cutoff: item.cutoff, approximate: true, label: item.player.name })));
   relevantMatch.show({ ...selection(), sport: 'tennis', kind: 'player', key: 'atp', playerKeys: [result.a.player.key, result.b.player.key] });
   compareTitle.textContent = `${result.a.player.name} / ${result.b.player.name}`; compareNote.textContent = result.note;
-  const scores = result.setScores;
-  scoreTable.fill(scores.rows.map(item => [item.label, pct(item.probability), `${item.playerName}: ${countLabel(item.historical.winner)}`, `${item.opponentName}: ${countLabel(item.historical.opponent)}`]));
+  const scores = result.setScores, sim = result.simulation;
+  if (sim?.iterations) {
+    compareNote.textContent += ` ${sim.iterations} simulaciones · ${sim.samples.home} y ${sim.samples.away} partidos con saque y devolución · ${sim.samples.league} de contexto. ${result.a.player.name} gana ${pct(sim.winner)} · Más de ${sim.gamesLine} juegos ${pct(sim.over)} · Media ${num(sim.expectedGames)} juegos.`;
+  } else if (sim?.reason) compareNote.textContent += ' ' + sim.reason;
+  scoreTable.fill(scores.rows.map(item => [item.label, pct(item.probability), pct(item.simulated), `${item.playerName}: ${countLabel(item.historical.winner)}`, `${item.opponentName}: ${countLabel(item.historical.opponent)}`]));
   scoreNote.textContent = `${scores.reason || 'Marcadores mutuamente excluyentes: suman 100 %.'} Muestra de marcadores completos: ${scores.samples.home} de ${result.a.history.length} para ${result.a.player.name}, ${scores.samples.away} de ${result.b.history.length} para ${result.b.player.name}; ${scores.samples.context} de contexto.`;
   scoreMethodText.textContent = `${scores.method} Los marcadores de cada ganador suman su estimacion Elo. Los totales de sets de la tabla general usan otro metodo, basado en frecuencias historicas, y pueden diferir. Marcadores incompletos, retiros, match tie-breaks y formatos distintos se excluyen. Estas estimaciones no alteran los pronosticos ya guardados.`;
   handicapNote.textContent = `La linea elegida se aplica a ${result.a.player.name}; ${result.b.player.name} lleva el signo contrario. Se cuentan los juegos de todos los sets registrados. Los conteos se comparan con rivales historicos; las frecuencias de ambos jugadores no tienen por que sumar 100 %.`;
   const handicapRule = line => line < 0 ? `Terminar con al menos ${Math.floor(-line) + 1} juegos mas que el rival` : `Ganar en juegos, igualar o perder por hasta ${Math.floor(line)} juegos`;
-  handicapTable.fill(result.handicaps.filter(item => item.selected).map(item => [item.label, handicapRule(item.line), countLabel(item), pct(item.frequency), interval(item), item.missing]));
-  handicapLinesTable.fill(result.handicaps.map(item => [item.label, countLabel(item), pct(item.frequency), interval(item), item.missing]));
+  handicapTable.fill(result.handicaps.filter(item => item.selected).map(item => [item.label, handicapRule(item.line), pct(item.simulated), countLabel(item), pct(item.frequency), interval(item), item.missing]));
+  handicapLinesTable.fill(result.handicaps.map(item => [item.label, pct(item.simulated), countLabel(item), pct(item.frequency), interval(item), item.missing]));
   compareStats.fill([['Partidos', result.a.record.n, result.b.record.n], ['Victorias / derrotas', `${result.a.record.wins} / ${result.a.record.losses}`, `${result.b.record.wins} / ${result.b.record.losses}`],
     ...result.a.summary.map((item, i) => [item.label, `${num(item.average)} (n=${item.n})`, `${num(result.b.summary[i].average)} (n=${result.b.summary[i].n})`]),
     ['Ranking historico', num(result.a.context.historicalRanking?.rank), num(result.b.context.historicalRanking?.rank)],
     ['Descanso / muestra de fechas exactas', num(result.a.context.daysSinceLast), num(result.b.context.daysSinceLast)],
     ['Disponibilidad reportada', result.a.context.availability?.status || 'No confirmada', result.b.context.availability?.status || 'No confirmada']]);
-  estimatesTable.fill(result.estimates.map(item => [item.label, pct(item.probability), `${item.samples.home} / ${item.samples.away}`, item.samples.league]));
-  scenariosTable.fill(result.scenarios.filter(item => !/ juegos$|gana \d-\d en sets$/.test(item.label)).map(item => [item.label, countLabel(item), pct(item.frequency), interval(item), item.missing]));
+  estimatesTable.fill(result.estimates.map(item => [item.label, pct(item.probability), ['home', 'away'].map(side => `${item.observed[side].hits} de ${item.observed[side].n}`).join(' / '), item.samples.league]));
+  scenariosTable.fill(result.scenarios.filter(item => !/ juegos$|gana \d-\d en sets$/.test(item.label)).map(item => [item.label, pct(item.simulated), countLabel(item), pct(item.frequency), interval(item), item.missing]));
   h2h.fill(result.h2h.map(row => [matchDate(row), row.player1, row.player2, row.score || 's/d', row.surface]));
 }
 compareForm.addEventListener('submit', event => { event.preventDefault(); task(compare); });
@@ -253,6 +256,7 @@ async function renderEvaluation() {
   evaluationTable.fill((result.byCondition || result.groups).map(row => [row.group, row.n, pct(row.accuracy), num(row.brier), num(row.logLoss), row.missing]));
   const backtest = result.historical;
   backtestNote.textContent = backtest ? `${backtest.note} Evaluados: ${backtest.n}; omitidos: ${backtest.skipped}; acierto ${pct(backtest.accuracy)}; Brier ${num(backtest.brier)}; log loss ${num(backtest.logLoss)}; error de juegos ${num(backtest.gamesMAE)} (n=${backtest.gamesN}). Corte: ${date(backtest.config.cutoff)}, superficie: ${backtest.config.surface}, ventana: ${backtest.config.lookback}.` : 'Sin validacion retrospectiva guardada.';
+  if (backtest?.byCondition) backtestNote.textContent += ` Simulación de saque y devolución · error medio de juegos ${num(backtest.simulatedGamesMAE)} frente a ${num(backtest.pairedGamesMAE)} del promedio histórico en los mismos ${backtest.simulatedGamesN} partidos.`;
   binsTable.fill((backtest?.bins || []).filter(row => row.n).map(row => [`${row.from} a ${row.to} %`, row.n, pct(row.predicted), pct(row.observed), interval(row)]));
 }
 evaluationButton.addEventListener('click', () => task(renderEvaluation));

@@ -1,3 +1,5 @@
+export const basketballSpreadLines = Array.from({ length: 20 }, (_, i) => (i - 10) * 2 + 1.5);
+
 export function basketballTotalLines(league = 'nba', period = 'ft', extra = null) {
   const ranges = league === 'nba' ? { ft: [180.5, 280.5], q1: [30.5, 80.5], ht: [80.5, 160.5] }
     : { ft: [120.5, 210.5], q1: [20.5, 65.5], ht: [50.5, 120.5] };

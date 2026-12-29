@@ -1,3 +1,5 @@
+import { mountWindowEvaluation } from './window-evaluation.js';
+import { SETTLEMENTS } from './football-handicap.js';
 import { jsonRequest } from './api-client.js';
 import { evidenceSampleLabel } from './basketball-evidence.js';
 import { mountRelevantContext } from './relevant-context.js';
@@ -44,10 +46,12 @@ const evalSave = node('button', 'Guardar equipos para evaluar', 'button button-s
 evaluationControls.append(evalLeague, evalRead, evalSave);
 evaluation.append(node('summary', 'Comprobar si los porcentajes funcionan'), evaluationControls, evaluationBody);
 evaluation.append(node('p', 'Guardar sella NBA o Euroliga de la fecha seleccionada antes del inicio, con ventana 20 y lineas internas fijas. No consulta APIs ni cambia registros anteriores. Tenis conserva su preparacion en su propio apartado.', 'overview-notice'));
+const analysis = node('section', '', 'overview-evaluation');
+mountWindowEvaluation(analysis);
 const contextRoot = node('div', '', 'overview-context'), context = mountRelevantContext(contextRoot);
 const availabilityRoot = node('div'), availabilityLinks = mountBasketballAvailabilityLinks(availabilityRoot);
 const count = node('p', '', 'calendar-note'), more = node('button', 'Mostrar 36 condiciones mas', 'button button-secondary'); more.type = 'button'; more.hidden = true;
-body.append(filters, status, count, cards, more, notice, availabilityRoot, coverage, evaluation, contextRoot); dialog.append(header, body); document.body.append(dialog);
+body.append(filters, status, analysis, count, cards, more, notice, availabilityRoot, coverage, evaluation, contextRoot); dialog.append(header, body); document.body.append(dialog);
 let state, busy = false, revision = 0, manualGroup = false, limit = 36;
 function show() {
   if (!state) return;
@@ -64,12 +68,20 @@ function show() {
     const card = node('article', '', 'overview-card'), evidence = market.evidence; card.dataset.level = String(evidence?.level ?? 4);
     card.append(node('small', `${row.fixture.competition} · ${date(row.fixture.date)}`), node('h3', `${row.fixture.home} – ${row.fixture.away}`), node('p', market.label));
     card.append(node('div', evidence?.level >= 3 ? 'Sin estimacion actual utilizable' : `${num(market.probability)} %`, 'overview-probability'), node('span', evidence?.label || 'Datos pendientes', 'overview-quality'));
-    if (evidence) card.append(node('p', evidenceSampleLabel(evidence)));
+    if (evidence) card.append(node('p', evidenceSampleLabel(evidence, row.scope.sport)));
+    if (market.reference != null) card.append(node('p', `Frecuencia histórica de la liga ${num(market.reference)} %`));
+    if (market.projectedMinutes != null) card.append(node('p', `Minutos proyectados ${num(market.projectedMinutes)} · Media prevista ${num(market.expected)}`));
+    if (market.settlement) card.append(node('p', Object.entries(market.settlement)
+      .map(([key, value]) => SETTLEMENTS[key] + ' ' + num(value) + ' %').join(' · ')));
     const observed = market.observed;
-    if (observed) card.append(node('p', ['home', 'away'].map(side => observed[side]?.n ? `${side === 'home' ? 'Local' : 'Visitante'}: ${observed[side].hits} de ${observed[side].n} partidos cumplieron` : '').filter(Boolean).join(' · ')));
-    if (row.expectedTotal != null) card.append(node('p', `Total esperado: ${num(row.expectedTotal)} puntos.`));
+    if (observed) {
+      const labels = row.scope.sport === 'tennis' ? { home: row.fixture.home, away: row.fixture.away } : { home: 'Local', away: 'Visitante', player: 'Jugador' };
+      card.append(node('p', Object.entries(observed).map(([side, value]) => `${labels[side]} · ${value.hits} de ${value.n} cumplieron`).join(' · ')));
+    }
+    const forecast = row.periods?.[market.spec?.period || 'ft'];
+    if (forecast) card.append(node('p', `Total previsto ${num(forecast.total)} puntos · ${num(forecast.home)} local y ${num(forecast.away)} visitante${forecast.pace ? ' · ' + num(forecast.pace) + ' posesiones' : ''}`));
     card.append(node('p', market.calibrated ? `Calibracion historica n=${market.calibrationN}; no acredita eficacia futura.` : 'Experimental; sin calibracion suficiente.', 'condition-method'));
-    card.append(node('p', `${row.mode === 'sealed' ? 'Pronostico sellado' : 'Vista actual sin sellar'} · Corte ${date(row.cutoff)}. ${row.availability?.note || 'Disponibilidad actual por verificar.'}`));
+    card.append(node('p', `${row.mode === 'sealed' ? 'Pronóstico sellado' : 'Vista actual'} · Corte ${date(row.cutoff)}. ${row.availability?.note || 'Disponibilidad por verificar.'}`));
     const details = node('details'), list = node('ul'); details.append(node('summary', 'Fuentes y limites'));
     list.append(...(evidence?.reasons || []).map(reason => node('li', reason)), node('li', `Fuentes: ${row.sources.join(', ') || 'Identificadas en el historial guardado'}.`));
     if (evidence?.level >= 3) list.append(node('li', `Referencia del modelo: ${num(market.probability)} %. Se excluye de la lista de estimaciones actuales por antiguedad o falta de muestra.`));

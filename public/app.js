@@ -8,7 +8,7 @@ import { HANDICAP_GROUPS, SETTLEMENTS, handicapDefinitions, handicapLabel, valid
 const $ = (id) => document.getElementById(id);
 const relevantContext = mountRelevantContext($('report'));
 const GROUPS = FOOTBALL_FT_GROUPS;
-const METRICS = { goles: 'goals', corners: 'corners', tarjetas: 'cards', 'tarjetas-amarillas': 'yellow', 'tarjetas-rojas': 'red', 'fuera-de-juego': 'offsides', faltas: 'fouls', 'tiros-al-arco': 'shotsOnTarget' };
+const METRICS = { goles: 'goals', corners: 'corners', tarjetas: 'cards', 'tarjetas-amarillas': 'yellow', 'tarjetas-rojas': 'red', 'fuera-de-juego': 'offsides', faltas: 'fouls', tiros: 'shots', 'tiros-al-arco': 'shotsOnTarget' };
 const HALF_GROUPS = FOOTBALL_HT_GROUPS;
 const sampleTrace = mountSampleTrace($('report'));
 const handicapSelections = {};
@@ -121,6 +121,7 @@ function renderRankingControls() {
     ['red-cards', 'tarjetas rojas', [0.5, 1.5, 2.5]],
     ['offsides', 'fueras de juego', [1.5, 2.5, 3.5, 4.5]],
     ['fouls', 'faltas', [21.5, 24.5, 27.5]],
+    ['shots', 'tiros', [19.5, 22.5, 25.5, 28.5]],
     ['shots-on-target', 'tiros al arco', [5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5]],
     ['half-time-goals', 'goles 1T', [0.5, 1.5, 2.5]],
     ['half-time-corners', 'córners 1T', [1.5, 2.5, 3.5, 4.5]],
@@ -384,7 +385,8 @@ function renderMarketRows(target, group) {
     const row = make('div', 'market-row');
     const title = make('div');
     title.append(make('div', 'market-title', market.label));
-    title.append(make('div', 'market-detail', 'Estimacion experimental / sin calibracion independiente'));
+    title.append(make('div', 'market-detail', 'Pronóstico experimental · Historial por equipo'));
+    if (market.reference != null) title.append(make('div', 'market-detail', `Frecuencia de la liga · ${percentage(market.reference)}`));
     title.append(make('div', 'market-detail', `${market.samples?.league ?? 0} partidos de referencia · ${market.quality === 'adequate' ? 'muestra disponible' : market.quality === 'unavailable' ? 'datos insuficientes' : 'muestra reducida'}`));
     const track = make('div', 'prob-track');
     const fill = make('div', 'prob-fill'); fill.style.width = `${market.probability ?? 0}%`; track.append(fill);
@@ -395,6 +397,8 @@ function renderMarketRows(target, group) {
       const missing = Math.max(0, report.history[side].length - (sample?.n || 0));
       const line = make('div', '', `${side === 'home' ? 'Local' : 'Visitante'}: ${sample?.n ? `${sample.hits} de ${sample.n} cumplieron` : 'Sin datos'}${missing ? `; ${missing} sin este dato` : ''}`);
       if (sample?.interval95) line.title = `Intervalo 95% de la frecuencia observada: ${sample.interval95.low}% a ${sample.interval95.high}%`;
+      const latest = sample?.latest;
+      if (latest) line.append(make('div', 'market-detail', `Último dato ${dateLabel(latest)}`));
       observed.append(line);
     }
     const probability = make('div', 'prob-value', percentage(market.probability));
@@ -406,7 +410,8 @@ function renderMarketRows(target, group) {
       row.append(strip);
       for (const side of ['home', 'away']) {
         const sample = market.historicalSettlement[side];
-        observed.children[side === 'home' ? 0 : 1].textContent = `${side === 'home' ? 'Local' : 'Visitante'}: ${sample.n ? `${sample.counts.fullWin}/${sample.n} victorias completas` : 's/d'}`;
+        const latest = market.observed[side].latest;
+        observed.children[side === 'home' ? 0 : 1].textContent = `${side === 'home' ? 'Local' : 'Visitante'} · ${sample.n ? `${sample.counts.fullWin}/${sample.n} victorias completas` : 's/d'}${latest ? ' · ' + dateLabel(latest) : ''}`;
         observed.children[side === 'home' ? 0 : 1].title = Object.entries(SETTLEMENTS).map(([key, label]) => `${label}: ${sample.counts[key]}/${sample.n}`).join(' / ');
       }
     }

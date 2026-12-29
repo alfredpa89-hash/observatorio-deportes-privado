@@ -26,16 +26,24 @@ export function mountBasketballScenarioPicker(root, { onLine, onSelect }) {
   const totalGroup = () => fields.period.value === 'ft' ? 'total' : `${fields.period.value}-total`;
   function draw(resetLine = false) {
     if (!report) return;
+    if (fields.period.value !== 'ft' && fields.type.value === 'spread') fields.type.value = 'total';
+    fields.type.querySelector('[value="spread"]').disabled = fields.period.value !== 'ft';
     const total = fields.type.value === 'total', previous = fields.line.value;
-    fields.line.parentElement.hidden = fields.direction.parentElement.hidden = customLabel.hidden = apply.hidden = compare.hidden = !total;
+    const spread = fields.type.value === 'spread';
+    fields.line.parentElement.hidden = !total && !spread;
+    fields.line.parentElement.firstElementChild.textContent = spread ? 'Hándicap del local' : 'Línea de puntos del encuentro';
+    fields.direction.parentElement.hidden = customLabel.hidden = apply.hidden = compare.hidden = !total;
     const period = fields.period.value;
     const markets = report.markets.filter(market => market.spec.period === period && market.spec.type === fields.type.value);
-    const lines = [...new Set(markets.filter(market => market.spec.type === 'total').map(market => market.spec.line))].sort((a, b) => a - b);
+    const lines = [...new Set(markets.filter(market => total || spread && market.spec.side === 'home').map(market => market.spec.line))].sort((a, b) => a - b);
     fields.line.replaceChildren(...lines.map(value => option(String(value), String(value))));
     const defaultLine = report.meta.league === 'nba' ? { ft: 220.5, q1: 55.5, ht: 110.5 } : { ft: 160.5, q1: 40.5, ht: 80.5 };
-    fields.line.value = !resetLine && lines.includes(Number(previous)) ? previous : String(defaultLine[period]);
+    fields.line.value = !resetLine && lines.includes(Number(previous)) ? previous : String(spread ? -3.5 : defaultLine[period]);
     if (!fields.line.value && lines.length) fields.line.value = String(lines[0]);
-    const selected = markets.filter(market => !total || market.spec.line === Number(fields.line.value) && market.spec.direction === fields.direction.value);
+    const selected = markets.filter(market => {
+      if (spread) return market.spec.line === Number(fields.line.value) * (market.spec.side === 'home' ? 1 : -1);
+      return !total || market.spec.line === Number(fields.line.value) && market.spec.direction === fields.direction.value;
+    });
     evidence.replaceChildren(); selections.replaceChildren();
     const first = selected[0];
     if (first) {
@@ -44,8 +52,10 @@ export function mountBasketballScenarioPicker(root, { onLine, onSelect }) {
     }
     if (!selected.length) evidence.append(node('p', 'Sin estimacion para esta condicion o periodo. No equivale a 0 %.'));
     if (!total) for (const market of selected) { const card = node('article', '', 'overview-card'),choose=node('button','Analizar esta opcion','button button-secondary');choose.type='button';choose.addEventListener('click',()=>onSelect?.(market));card.append(node('p', market.label), node('strong', pct(market.probability)),choose); selections.append(card); }
-    tbody.replaceChildren(...lines.map(line => { const tr = node('tr'); tr.append(node('td', String(line)), ...['over', 'under'].map(direction => node('td', pct(markets.find(market => market.spec.line === line && market.spec.direction === direction)?.probability)))); return tr; }));
-    message.textContent = `Total esperado: ${report.meta.expectedTotalPoints ?? 's/d'} puntos · ${report.meta.lookback} partidos por equipo. FT incluye prorroga. Lineas de analisis, sin cuotas actuales; bajas no ajustadas. Estimaciones experimentales.`;
+    tbody.replaceChildren(...(total ? lines : []).map(line => { const tr = node('tr'); tr.append(node('td', String(line)), ...['over', 'under'].map(direction => node('td', pct(markets.find(market => market.spec.line === line && market.spec.direction === direction)?.probability)))); return tr; }));
+    const forecast = report.meta.periods[period];
+    const pace = period === 'ft' ? forecast?.pace ? ` · Ritmo estimado ${forecast.pace} posesiones` : ' · Sin datos suficientes de ritmo' : '';
+    message.textContent = `Total esperado ${forecast?.total ?? 's/d'} puntos · Ventana de ${report.meta.lookback} partidos${pace}. FT incluye prórroga. Estimación experimental sin ajuste por bajas.`;
     onSelect?.(first);
   }
   fields.period.addEventListener('change', () => draw(true));

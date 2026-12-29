@@ -55,9 +55,10 @@ export function basketballTeamEvidence(histories, spec, context) {
     reasons: [...new Set(samples.flatMap(row => row.reasons))] };
 }
 
-export function evidenceSampleLabel(evidence) {
+export function evidenceSampleLabel(evidence, sport) {
   const sample = row => `${row.n}/${row.sample} con datos; ${row.currentSeasonN ?? 0} de esta temporada; ultimo ${date(row.latest)}`;
-  return evidence.samples ? evidence.samples.map(row => `${row.side === 'home' ? 'Local' : 'Visitante'}: ${sample(row)}`).join(' | ') : sample(evidence);
+  const labels = sport === 'tennis' ? ['Jugador A', 'Jugador B'] : ['Local', 'Visitante'];
+  return evidence.samples ? evidence.samples.map(row => `${labels[Number(row.side === 'away')]} · ${sample(row)}`).join(' | ') : sample(evidence);
 }
 
 export function renderBasketballEvidence(root, evidence, { label = '', frequency, probability, modeled = false } = {}) {
