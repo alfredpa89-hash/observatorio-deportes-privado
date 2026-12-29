@@ -149,8 +149,22 @@ export function createCloudStorage(config, { fetch: request = globalThis.fetch }
   async function restore(id) {
     const root = JSON.parse((await readBlob(id)).toString('utf8'));
     if (root.version !== 1) throw failure('Version de historial no compatible.');
-    const cache = new Map();
-    const read = id => { if (!cache.has(id)) cache.set(id, readBlob(id)); return cache.get(id); };
+    // Retain only repeated fragments. Holding every decrypted buffer alongside
+    // the parsed history doubles the memory needed during a cold start.
+    const seen = new Set(), repeated = new Set(), cache = new Map();
+    function collect(node) {
+      if (node?.type === 'ref') {
+        if (seen.has(node.id)) repeated.add(node.id);
+        seen.add(node.id);
+      } else if (Array.isArray(node?.children)) node.children.forEach(collect);
+      else if (Array.isArray(node?.entries)) node.entries.forEach(entry => collect(entry[1]));
+    }
+    collect(root.tree);
+    const read = id => {
+      if (!repeated.has(id)) return readBlob(id);
+      if (!cache.has(id)) cache.set(id, readBlob(id));
+      return cache.get(id);
+    };
     const restored = await restorePartition(root.tree, read);
     if (restored?.version !== 1 || !restored.leagues || !Array.isArray(restored.matches)) throw failure('Historial restaurado no valido.');
     return restored;
