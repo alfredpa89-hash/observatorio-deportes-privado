@@ -76,8 +76,9 @@ export function createForecastRegister({ getStore, persist, overview, football, 
     if (!force && previousStore === getStore() && checkedAt && now().getTime() - checkedAt < 15 * 60000) return { cached: true };
     const store = getStore(), entries = saved(), keys = new Set(entries.map(row => row.key));
     const added = [], issues = [];
-    const first = overview.forRegister();
-    for (const day of [first, overview.forRegister(first.tomorrow)]) {
+    const sources = {};
+    const first = overview.forRegister(undefined, sources);
+    for (const day of [first, overview.forRegister(first.tomorrow, sources)]) {
       issues.push(...day.issues);
       for (const row of day.rows) {
         if (row.mode !== 'preview' || store.dataControl?.automatic?.[row.scope.sport] === false ||
@@ -105,9 +106,11 @@ export function createForecastRegister({ getStore, persist, overview, football, 
     const entries = saved(), groups = new Map(), results = [];
     const counts = { registered: entries.length, invalid: 0, pending: 0, resolved: 0, excluded: 0 };
     const time = now().getTime();
-    const games = basketball(), resolve = resultResolver(games.games);
+    const games = entries.some(row => row.sport === 'basketball') ? basketball() : { games: [], players: [] };
+    const resolve = resultResolver(games.games);
     const matches = entries.some(row => row.sport === 'football') ? football().matches : [];
-    const tennis = Object.values(getStore().sports?.tennis?.datasets || {}).flatMap(dataset => dataset.matches || []);
+    const tennis = entries.some(row => row.sport === 'tennis')
+      ? Object.values(getStore().sports?.tennis?.datasets || {}).flatMap(dataset => dataset.matches || []) : [];
     for (const entry of entries) {
       if (!entry || !valid(entry)) { counts.invalid++; continue; }
       const { fixture, league, sport } = entry;

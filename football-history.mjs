@@ -72,17 +72,18 @@ function at(row, field) {
 const reference = row => ({ source: row.source || row.sourceRefs[0].leagueKey, ...row.sourceRefs[0] });
 function traceFields(result, records) {
   if (records.length === 1) {
-    const ref = reference(records[0]);
+    const ref = Object.freeze(reference(records[0]));
     result.fieldSources = {};
     for (const field of paths) {
-      if (validCount(at(result, field))) result.fieldSources[field] = { ...ref };
+      if (validCount(at(result, field))) result.fieldSources[field] = ref;
     }
     result.fieldConflicts = [];
     return;
   }
+  const references = new Map(records.map(row => [row, Object.freeze(reference(row))]));
   result.fieldSources = Object.fromEntries(paths.filter(field => validCount(at(result, field))).map(field => {
     const provider = records.find(row => at(row, field) === at(result, field));
-    return [field, reference(provider || result)];
+    return [field, references.get(provider) || reference(result)];
   }));
   result.fieldConflicts = paths.flatMap(field => {
     const values = records.filter(row => validCount(at(row, field))).map(row => ({ value: at(row, field), ...reference(row) }));

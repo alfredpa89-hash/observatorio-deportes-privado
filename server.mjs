@@ -170,7 +170,7 @@ const basketballPlayers = createBasketballPlayerAnalysis({ read: basketballResea
 const basketballPrematch = createBasketballPrematch({ read: basketballResearch.prematchData, playerAnalysis: basketballPlayers });
 const basketballAnalysis = createBasketballAnalysis({getStore:()=>store,persist,read:basketballResearch.prematchData,prematch:basketballPrematch,playerAnalysis:basketballPlayers});
 const basketballDaily = createBasketballDaily({ getStore: () => store, research: basketballResearch });
-const dailyOverview = createDailyOverview({ getStore: () => store, basketballResearch, basketballDaily, tennisLab });
+const dailyOverview = createDailyOverview({ getStore: () => store, basketballResearch, basketballDaily, tennisLab, football: combinedFootballStore });
 const register = createForecastRegister({ getStore: () => store, persist, overview: dailyOverview,
   football: combinedFootballStore, basketball: basketballResearch.dailyData });
 const profiles = createProfilesService({ getStore: () => store, persist, parseCsvRows, parseCsvDateTime,
@@ -1541,11 +1541,13 @@ async function route(request, response) {
     if (request.method === 'POST') { activeMutations++; counted = true; }
     const url = new URL(request.url, `http://${HOST}:${PORT}`);
     if (request.method === 'GET' && url.pathname === '/api/evaluation/catalog') {
-      return sendJson(response, 200, evaluationCatalog(combinedFootballStore(), basketballResearch.dailyData().games, store.sports?.tennis?.datasets));
+      return sendJson(response, 200, evaluationCatalog(combinedFootballStore(), basketballResearch.games(), store.sports?.tennis?.datasets));
     }
     if (request.method === 'POST' && url.pathname === '/api/evaluation/window') {
       const body = await readBody(request);
-      return sendJson(response, 200, await runWindow(body, combinedFootballStore(), basketballResearch.dailyData().games, store.sports?.tennis?.datasets));
+      const football = body.sport === 'football' ? combinedFootballStore() : { matches: [], leagues: {} };
+      const games = body.sport === 'basketball' ? basketballResearch.games() : [];
+      return sendJson(response, 200, await runWindow(body, football, games, store.sports?.tennis?.datasets));
     }
     if (request.method === 'GET' && url.pathname === '/api/forecasts') return sendJson(response, 200, register.evaluation());
     if (request.method === 'GET' && url.pathname === '/api/daily-overview') return sendJson(response, 200, dailyOverview.state(Object.fromEntries(url.searchParams)));

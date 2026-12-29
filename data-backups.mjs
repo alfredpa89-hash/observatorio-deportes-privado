@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
-import { gzip, gunzip } from 'node:zlib';
+import { createGzip, gunzip } from 'node:zlib';
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { SportsError } from './sports.mjs';
 
-const compress = promisify(gzip), decompress = promisify(gunzip);
+const decompress = promisify(gunzip);
 const hash = value => createHash('sha256').update(value).digest('hex');
 export const frozenTrialHash = store => hash(JSON.stringify({ trial: store.basketball?.trial, inputs: store.basketball?.inputs, evaluations: store.basketball?.evaluations }));
 const immutableTrialHash = store => {
@@ -14,6 +16,37 @@ const immutableTrialHash = store => {
 };
 const validStore = value => value?.version === 1 && value.leagues && typeof value.leagues === 'object' && Array.isArray(value.matches);
 const validId = value => typeof value === 'string' && /^\d{8}T\d{9}Z-[a-f0-9-]{36}$/.test(value);
+
+// Serialize the plain JSON store synchronously in small blocks. The compressed
+// stream can drain in the background without mixing revisions of the store.
+function* jsonBlocks(store) {
+  let block = '{', separator = '';
+  for (const [key, value] of Object.entries(store)) {
+    if (value === undefined) continue;
+    block += separator + JSON.stringify(key) + ':';
+    separator = ',';
+    if (Array.isArray(value)) {
+      block += '[';
+      for (let i = 0; i < value.length; i += 128) {
+        block += (i ? ',' : '') + JSON.stringify(value.slice(i, i + 128)).slice(1, -1);
+        if (block.length >= 128 * 1024) { yield block; block = ''; }
+      }
+      block += ']';
+    } else if (key === 'cache' && value && typeof value === 'object') {
+      block += '{';
+      let comma = '';
+      for (const [name, item] of Object.entries(value)) {
+        if (item === undefined) continue;
+        block += comma + JSON.stringify(name) + ':' + JSON.stringify(item);
+        comma = ',';
+        if (block.length >= 128 * 1024) { yield block; block = ''; }
+      }
+      block += '}';
+    } else block += JSON.stringify(value);
+    if (block.length >= 128 * 1024) { yield block; block = ''; }
+  }
+  yield block + '}';
+}
 
 export function createDataBackups({ directory, getStore, replaceStore, persist, now = () => new Date() }) {
   let queue = Promise.resolve();
@@ -29,12 +62,30 @@ export function createDataBackups({ directory, getStore, replaceStore, persist, 
   }
   async function create(reason = 'manual') {
     await persist();
-    const serialized = JSON.stringify(getStore());
     const createdAt = now().toISOString(), id = `${createdAt.replace(/[-:.]/g, '')}-${randomUUID()}`;
-    const meta = { schema: 1, id, createdAt, reason: String(reason).slice(0, 80), checksum: hash(serialized), bytes: Buffer.byteLength(serialized), frozenHash: frozenTrialHash(getStore()) };
     await mkdir(directory, { recursive: true });
     const target = path.join(directory, `${id}.json.gz`);
-    await writeFile(`${target}.tmp`, await compress(serialized)); await rename(`${target}.tmp`, target);
+    const store = getStore(), frozenHash = frozenTrialHash(store);
+    const digest = createHash('sha256'), gzip = createGzip();
+    const writing = pipeline(gzip, createWriteStream(`${target}.tmp`));
+    let bytes = 0;
+    try {
+      for (const block of jsonBlocks(store)) {
+        const chunk = Buffer.from(block);
+        digest.update(chunk);
+        bytes += chunk.length;
+        gzip.write(chunk);
+      }
+      gzip.end();
+      await writing;
+      await rename(`${target}.tmp`, target);
+    } catch (error) {
+      gzip.destroy();
+      await writing.catch(() => {});
+      await unlink(`${target}.tmp`).catch(() => {});
+      throw error;
+    }
+    const meta = { schema: 1, id, createdAt, reason: String(reason).slice(0, 80), checksum: digest.digest('hex'), bytes, frozenHash };
     const metadata = path.join(directory, `${id}.json`);
     await writeFile(`${metadata}.tmp`, JSON.stringify(meta)); await rename(`${metadata}.tmp`, metadata);
     // Retain twelve complete snapshots; paths come only from validated local backup IDs.

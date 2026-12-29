@@ -7,9 +7,14 @@ import { SportsError } from './sports.mjs';
 
 export function evaluationCatalog(football, games, tennis) {
   const competitions = [];
+  const seasonsByLeague = new Map();
+  for (const row of football.matches) {
+    if (!row.season) continue;
+    if (!seasonsByLeague.has(row.leagueKey)) seasonsByLeague.set(row.leagueKey, new Set());
+    seasonsByLeague.get(row.leagueKey).add(String(row.season));
+  }
   for (const league of Object.values(football.leagues)) {
-    const seasons = [...new Set(football.matches.filter(row => row.leagueKey === league.key && row.season)
-      .map(row => String(row.season)))].sort().reverse();
+    const seasons = [...(seasonsByLeague.get(league.key) || [])].sort().reverse();
     if (seasons.length) competitions.push({ sport: 'football', key: league.key, name: league.name, seasons });
   }
   for (const [key, name] of [['nba', 'NBA'], ['euroleague', 'Euroliga']]) {
@@ -68,9 +73,12 @@ export async function runWindow(body, football, games, datasets) {
     throw new SportsError(400, 'Selecciona una competición, temporada y ventana disponibles.');
   }
   const inputs = { sport, key, season, lookback, earlier, surface, category, bestOf };
-  if (sport === 'tennis') inputs.datasets = datasets;
-  if (sport === 'football') inputs.matches = football.matches.filter(row => row.leagueKey === key);
-  if (sport === 'basketball') inputs.matches = games.filter(row => row.league === key);
+  if (sport === 'tennis') inputs.datasets = Object.fromEntries(Object.entries(datasets).filter(([year]) => year <= season));
+  // Field provenance and player archives belong to the main store, not the scoring worker.
+  if (sport === 'football') inputs.matches = football.matches.filter(row => row.leagueKey === key)
+    .map(({ id, leagueKey, season, date, home, away, homeGoals, awayGoals, halfTime, stats, status, finished, timeKnown, availableAfter, finishedAt }) =>
+      ({ id, leagueKey, season, date, home, away, homeGoals, awayGoals, halfTime, stats, status, finished, timeKnown, availableAfter, finishedAt }));
+  if (sport === 'basketball') inputs.matches = games.filter(row => row.league === key && row.finished && (!row.season || row.season <= season));
   active = true;
   try {
     return await new Promise((resolve, reject) => {

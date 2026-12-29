@@ -84,9 +84,9 @@ function playerPreviews(data, fixture, scope, cutoff) {
   return rows;
 }
 
-export function createDailyOverview({ getStore, basketballResearch, basketballDaily, tennisLab, now = () => new Date() }) {
+export function createDailyOverview({ getStore, basketballResearch, basketballDaily, tennisLab, football, now = () => new Date() }) {
   let cached;
-  function state(body = {}, record = false) {
+  function state(body = {}, record = false, sources = {}) {
     const store = getStore(), cutoff = now().toISOString(), time = Date.parse(cutoff), today = localDay(cutoff);
     const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
     const day = body.day || today, sport = body.sport || 'basketball';
@@ -113,8 +113,8 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
         mode: 'preview', cutoff,
         sources: [...new Set([...(report.history?.home || report.a?.history || []), ...(report.history?.away || report.b?.history || [])].map(row => row.source).filter(Boolean))] });
     };
-    if (sport === 'all' || sport === 'basketball') {
-      const data = basketballResearch.dailyData?.() || basketballResearch.prematchData();
+    if ((sport === 'all' || sport === 'basketball') && (!record || store.dataControl?.automatic?.basketball !== false)) {
+      const data = sources.basketball ??= basketballResearch.dailyData?.() || basketballResearch.prematchData();
       for (const [league, name] of Object.entries(NAMES)) {
         const history = data.games.filter(row => row.league === league && row.finished && fresh(row, time));
         const fixtures = data.games.filter(row => row.league === league && upcoming(row) &&
@@ -138,8 +138,8 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
         scope: { sport: 'basketball', key: item.league, season: item.fixture.season, team: item.spec.team, playerKey: item.spec.playerKey, fixtureId: item.fixture.id, kind: 'player', lookback: item.lookback, cutoff },
         sources: item.sources, markets: [{ ...item, group: `player-${item.spec.metric}`, evidence: item.evidence }], availability: item.availability });
     }
-    if (sport === 'all' || sport === 'football') {
-      const view = combineFootballHistory(store, cutoff);
+    if ((sport === 'all' || sport === 'football') && (!record || store.dataControl?.automatic?.football !== false)) {
+      const view = sources.football ??= football?.() || combineFootballHistory(store, cutoff);
       for (const league of Object.values(view.leagues)) {
         const fixtures = Object.values(league.fixturesBySeason || {}).flat().filter(upcoming);
         const history = view.matches.filter(row => row.leagueKey === league.key && isFinished(row) && footballAvailableTime(row) < time);
@@ -154,7 +154,7 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
         }
       }
     }
-    if (sport === 'all' || sport === 'tennis') {
+    if ((sport === 'all' || sport === 'tennis') && (!record || store.dataControl?.automatic?.tennis !== false)) {
       const fixtures = (store.tennisLab?.fixtures || []).filter(row => upcoming(row) && row.sourceUrl && Date.parse(row.registeredAt) <= time);
       const results = Object.values(store.sports?.tennis?.datasets || {}).flatMap(row => row.matches || []).filter(row => fresh(row, time));
       coverage.push({ sport: 'tennis', key: 'atp', name: 'Tenis ATP', fixtures: fixtures.length, latest: newest(results), note: 'Requiere cruces con hora y fuente registradas. Las fechas historicas pueden ser aproximadas por semana.' });
@@ -209,5 +209,5 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
     if (!record) cached = { store, key: cacheKey, at: time, value };
     return value;
   }
-  return { state, forRegister: day => state({ sport: 'all', day }, true), invalidate: () => { cached = null; } };
+  return { state, forRegister: (day, sources) => state({ sport: 'all', day }, true, sources), invalidate: () => { cached = null; } };
 }

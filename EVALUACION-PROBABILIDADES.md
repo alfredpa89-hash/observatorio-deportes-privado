@@ -23,4 +23,8 @@ El panel agrupa por competición, temporada, modelo, ventana y condición. Los r
 
 ## Verificación
 
+Los respaldos se comprimen por bloques con el mismo formato JSON y la misma verificación de integridad. La prueba de respaldo grande compara el contenido exacto y el número de bytes.
+
+En el alojamiento gratuito se comparte una referencia de fuente por partido y proveedor. El registro reutiliza los datos de hoy y mañana durante cada captura. El comparador copia solo los campos deportivos necesarios de la competición elegida. Al restaurar el historial cifrado, solo se mantienen en caché los fragmentos repetidos. Estos cambios reducen la memoria temporal sin modificar los datos almacenados.
+
 Ejecuta `node --test --test-concurrency=3 "*.test.mjs" "cloud/*.test.mjs" "research/*.test.mjs"` desde la raíz. Las pruebas de `forecast-register.test.mjs` cubren la persistencia y la integridad, la exclusión de eventos tardíos, la separación temporal, el aislamiento por temporada, la simulación y la cobertura de posesiones. Los casos de prueba son sintéticos.

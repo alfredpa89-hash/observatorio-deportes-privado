@@ -453,5 +453,5 @@ export function createBasketballResearch({ getStore, persist, basketball, extern
   const dailyData = () => ({ games: games(), players: players(), forecasts: read().forecasts, inputs: read().inputs, availability: availabilityReports() });
   const playerData = () => ({ games: games(), players: playerSource().filter(row => RESEARCH_LEAGUES[row.league]).map(row => ({ ...row, playerKey: entity(row) })) });
   const prematchData = () => ({ ...playerData(), availability: availabilityReports() });
-  return { state, verify, sync, syncPlayers, syncBalanced, saveAvailability, seal, evaluation, backtest, exportData, dailyData, playerData, prematchData };
+  return { state, verify, sync, syncPlayers, syncBalanced, saveAvailability, seal, evaluation, backtest, exportData, games, dailyData, playerData, prematchData };
 }

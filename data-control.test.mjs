@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createDataBackups, frozenTrialHash } from './data-backups.mjs';
@@ -10,6 +11,20 @@ import { createDataContext } from './data-context.mjs';
 
 const now = () => new Date('2026-10-16T17:00:00Z');
 const empty = () => ({ version: 1, leagues: {}, matches: [], basketball: { trial: { protocol: { lookback: 20 }, snapshots: [] }, inputs: {}, evaluations: {} } });
+test('large backups preserve the exact JSON and byte count across blocks', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'data-backup-'));
+  const store = { ...empty(), cache: { first: { value: 'á'.repeat(150000) }, second: null },
+    matches: Array.from({ length: 300 }, (_, id) => ({ id, note: '⚽'.repeat(600) })) };
+  const backups = createDataBackups({ directory, getStore: () => store, persist: async () => {}, now });
+  try {
+    const saved = await backups.create();
+    const json = gunzipSync(await readFile(path.join(directory, saved.id + '.json.gz')));
+    assert.equal(json.length, saved.bytes);
+    assert.equal(json.toString(), JSON.stringify(store));
+    assert.equal((await backups.verify(saved.id)).valid, true);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('compressed backups verify, restore and preserve the frozen trial', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'data-backup-')); let store = empty();
   const backups = createDataBackups({ directory, getStore: () => store, replaceStore: value => { store = value; }, persist: async () => {}, now });
