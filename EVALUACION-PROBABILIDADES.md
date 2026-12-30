@@ -23,6 +23,8 @@ El panel agrupa por competición, temporada, modelo, ventana y condición. Los r
 
 ## Verificación
 
+El servidor web entrega la interfaz y sus módulos después de validar la sesión, incluso mientras el proceso de análisis trabaja. Si falla la consulta de competiciones, el botón **Volver a cargar competiciones** permite repetir esa lectura sin recargar toda la página.
+
 Los respaldos se comprimen por bloques con el mismo formato JSON y la misma verificación de integridad. La prueba de respaldo grande compara el contenido exacto y el número de bytes.
 
 En el alojamiento gratuito se comparte una referencia de fuente por partido y proveedor. El registro reutiliza los datos de hoy y mañana durante cada captura. El comparador copia solo los campos deportivos necesarios de la competición elegida. Al restaurar el historial cifrado, solo se mantienen en caché los fragmentos repetidos. Estos cambios reducen la memoria temporal sin modificar los datos almacenados.
