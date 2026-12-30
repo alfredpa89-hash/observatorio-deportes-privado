@@ -66,7 +66,7 @@ test('same-session concurrent reads share an in-flight check, keep renewed cooki
   } }) });
   try {
     const options = { headers: { cookie: '__Host-observatorio-auth=good' } };
-    const responses = await Promise.all(['/one.js', '/two.css', '/api/example.json'].map(path => app.send(path, options)));
+    const responses = await Promise.all(['/app.js', '/styles.css', '/api/example.json'].map(path => app.send(path, options)));
     assert.equal(checks, 1);
     for (const response of responses) { assert.equal(response.status, 200); assert.match(response.headers['set-cookie'][0], /renewed-synthetic/); }
     allow = false;
@@ -108,6 +108,10 @@ test('origen ajeno, host falso y HTTP no acceden; las claves y cookies no pasan 
     }
     const result = await app.send('/', { headers: { cookie, authorization: 'Bearer synthetic-secret' } });
     assert.equal(result.status, 200); assert.match(result.body, /cloud-session.js/);
+    assert.match(result.body, /daily-overview.js/);
+    assert.equal((await app.send('/window-evaluation.js', { headers: { cookie } })).status, 200);
+    assert.equal(app.forwarded(), 0);
+    await app.send('/api/example.json', { headers: { cookie, authorization: 'Bearer synthetic-secret' } });
     assert.equal(app.headers().cookie, undefined); assert.equal(app.headers().authorization, undefined);
     assert.equal((await app.send('/api/key', { method: 'POST', headers: { origin: config.origin, cookie } })).status, 409);
   } finally { await app.close(); }
