@@ -119,8 +119,16 @@ export function mountWindowEvaluation(parent) {
     condition.parentElement.hidden = true;
     status.textContent = '';
   });
-  panel.addEventListener('toggle', async () => {
-    if (!panel.open || catalog.length) return;
+  const retry = node('button', 'Volver a cargar competiciones');
+  retry.type = 'button';
+  retry.hidden = true;
+  status.after(retry);
+  let loading = false;
+  async function loadCatalog() {
+    if (!panel.open || catalog.length || loading) return;
+    loading = true;
+    retry.hidden = true;
+    status.textContent = 'Consultando competiciones disponibles…';
     start.disabled = true;
     try {
       catalog = await jsonRequest('/api/evaluation/catalog');
@@ -128,8 +136,14 @@ export function mountWindowEvaluation(parent) {
       update();
       if (!catalog.length) status.textContent = 'Sin historiales disponibles.';
     } catch (error) { status.textContent = error.message; }
-    finally { start.disabled = !catalog.length; }
-  });
+    finally {
+      loading = false;
+      retry.hidden = Boolean(catalog.length);
+      start.disabled = !catalog.length;
+    }
+  }
+  panel.addEventListener('toggle', loadCatalog);
+  retry.addEventListener('click', loadCatalog);
   function render() {
     output.replaceChildren();
     for (const report of reports) {
