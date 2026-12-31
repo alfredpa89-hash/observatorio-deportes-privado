@@ -50,6 +50,10 @@ test('tennis comparison scores the selected season and can use earlier matches a
   assert.equal(report.candidates, 12);
   assert.equal(report.split, 16);
   assert.equal(report.skipped, 0);
+  const simulation = report.byCondition.filter(row => row.model === 'simulación');
+  assert.equal(simulation.find(row => row.id === 'sets-handicap--1.5').n, 12);
+  assert.equal(simulation.find(row => row.id === 'sets-handicap--0.5').brier,
+    simulation.find(row => row.id === 'player1-win').brier);
 });
 
 test('automatic records survive serialization, are unique and settle only verified results', async () => {
@@ -93,6 +97,13 @@ test('simulation is reproducible, respects format and excludes absent service co
   assert.deepEqual(sim.scores, simulateTennis(input).scores);
   assert.ok(Math.abs(Object.values(sim.scores).reduce((a, b) => a + b) - 100) < .05);
   assert.ok(Math.abs(sim.gameHandicap(0, 2.5) + sim.gameHandicap(1, -2.5) - 100) < .02);
+  for (const bestOf of [3, 5]) {
+    const result = simulateTennis({ ...input, bestOf });
+    assert.equal(result.setHandicap(0, -0.5), result.winner);
+    for (const line of [-1.5, -0.5, 0.5, 1.5]) {
+      assert.ok(Math.abs(result.setHandicap(0, line) + result.setHandicap(1, -line) - 100) < .02);
+    }
+  }
   assert.equal(tennisSettlement(tennis[0], 'atp:2', { score: '0-2' }), 1);
   assert.equal(tennisSettlement({ ...tennis[0], retired: true }, 'atp:1', { score: '2-0' }), null);
   assert.equal(simulateTennis({ ...input, surface: 'Clay' }).winner, undefined);

@@ -303,9 +303,9 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
       notice: 'Una seleccion por grupo y partido, no apuestas independientes. Pronosticos experimentales, sin calibrar. No se rellenan encuentros ya iniciados.' };
   }
   async function backtest(body = {}) {
-    const c = config(body), history = eligible(c).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    const c = config(body), archive = eligible(c).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     // The comparison panel scores only the selected season, retaining prior seasons as input.
-    const matches = body.readOnly ? history.filter(match => String(match.season) === c.season) : history;
+    const matches = body.readOnly ? archive.filter(match => String(match.season) === c.season) : archive;
     if (matches.length < 30) fail('Se necesitan al menos treinta resultados para separar historial y validacion.');
     // Keep simultaneous starts and tournament-week dates together, even at the cap.
     const end = body.earlier === true ? Math.floor(matches.length * .7) : matches.length;
@@ -326,7 +326,7 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
     for (const match of candidates) {
       // Source files put the winner first; calibration needs an outcome-independent side.
       const first = playerKey(match, 'player1').localeCompare(playerKey(match, 'player2')) < 0;
-      const report = buildTennisReport({ matches: history, season: c.season, cutoff: match.date, lookback: c.lookback, surface: c.surface, category: c.category, bestOf: match.bestOf,
+      const report = buildTennisReport({ matches: archive, season: c.season, cutoff: match.date, lookback: c.lookback, surface: c.surface, category: c.category, bestOf: match.bestOf,
         player1: first ? match.player1 : match.player2, player2: first ? match.player2 : match.player1,
         player1Key: playerKey(match, first ? 'player1' : 'player2'), player2Key: playerKey(match, first ? 'player2' : 'player1'),
         gamesLine: match.bestOf === 5 ? 38.5 : 22.5 });
@@ -334,8 +334,8 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
       if (winner?.probability === null || winner?.n < 5) { skipped++; continue; }
       rows.push({ probability: winner.probability, outcome: Number(match.winner === (first ? 1 : 2)) });
       const keys = [playerKey(match, first ? 'player1' : 'player2'), playerKey(match, first ? 'player2' : 'player1')];
-      const histories = [report.history.home, report.history.away];
-      const past = matches.filter(row => tennisAvailableTime(row) < Date.parse(match.date));
+      const past = archive.filter(row => tennisAvailableTime(row) < Date.parse(match.date));
+      const histories = keys.map(key => history(key, c, past));
       const simulation = simulateTennis({ keys, history: histories, context: past, surface: match.surface, category: match.category,
         bestOf: match.bestOf, gamesLine: report.meta.gamesLine, iterations: 1024 });
       const [a, b] = keys.map((key, index) => ({ player: { key }, history: histories[index] }));
@@ -356,7 +356,7 @@ export function createTennisLab({ getStore, persist, sports, now = () => new Dat
         collect({ id: 'games-handicap-' + row.line, kind: 'games-handicap', line: row.line }, match, keys[0],
           simulation.gameHandicap?.(0, row.line), 'simulación');
       }
-      for (let line = -(match.bestOf - 2) / 2; line <= (match.bestOf - 2) / 2; line++) {
+      for (let line = -match.bestOf / 2; line <= match.bestOf / 2; line++) {
         collect({ id: 'sets-handicap-' + line, kind: 'sets-handicap', line }, match, keys[0],
           simulation.setHandicap?.(0, line), 'simulación');
       }

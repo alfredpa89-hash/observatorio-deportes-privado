@@ -1,6 +1,6 @@
 import { playerKey, serviceStats, completeScore } from './tennis-stats.mjs';
 
-export const SIMULATION_VERSION = 'serve-return-v1';
+export const SIMULATION_VERSION = 'serve-return-v2';
 
 function servicePoints(match, side) {
   const row = serviceStats(match.stats?.[side]);
@@ -103,7 +103,11 @@ export function simulateTennis({ history, context, keys, surface, bestOf, catego
   const distribution = histogram => Object.fromEntries(Object.entries(histogram).map(([key, n]) => [key, pct(n)]));
   const handicap = (histogram, side, line) => {
     let hits = 0;
-    for (const [margin, n] of histogram) if ((side === 0 ? margin : -margin) + line > 0) hits += n;
+    for (const [key, n] of histogram) {
+      // Object.entries returns string keys for set margins, unlike the games Map.
+      const margin = Number(key);
+      if ((side === 0 ? margin : -margin) + line > 0) hits += n;
+    }
     return pct(hits);
   };
   return { version: SIMULATION_VERSION, samples, surface, iterations, gamesLine, expectedGames: total / iterations,
