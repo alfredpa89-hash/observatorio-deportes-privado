@@ -42,6 +42,12 @@ function calibration(row) {
   }
   if (row.distribution) list.append(node('li', 'Brier de los cinco resultados del hándicap · ' +
     number(row.distribution.model.brier) + ' · referencia ' + number(row.distribution.reference.brier)));
+  for (const comparison of row.comparisons || []) {
+    const { primary, alternative, lookback } = comparison;
+    list.append(node('li', 'Prueba en paralelo · ' + primary.n + ' resultados comunes · Brier con 20 partidos ' +
+      number(primary.brier) + ' · con ' + lookback + ' partidos ' + number(alternative.brier) +
+      (primary.n < 100 ? ' · muestra limitada' : '')));
+  }
   if (!list.children.length) list.append(node('li', 'Sin intervalos para esta condición.'));
   return details('Calibración y resultados', list);
 }

@@ -1,3 +1,4 @@
+import { openInvestigation, reliabilityText } from './investigation.js';
 import { mountWindowEvaluation } from './window-evaluation.js';
 import { SETTLEMENTS } from './football-handicap.js';
 import { jsonRequest } from './api-client.js';
@@ -69,6 +70,7 @@ function show() {
     card.append(node('small', `${row.fixture.competition} · ${date(row.fixture.date)}`), node('h3', `${row.fixture.home} – ${row.fixture.away}`), node('p', market.label));
     card.append(node('div', evidence?.level >= 3 ? 'Sin estimacion actual utilizable' : `${num(market.probability)} %`, 'overview-probability'), node('span', evidence?.label || 'Datos pendientes', 'overview-quality'));
     if (evidence) card.append(node('p', evidenceSampleLabel(evidence, row.scope.sport)));
+    if (market.reliability && evidence?.level < 3) card.append(node('p', reliabilityText(market.reliability), 'research-reliability'));
     if (market.reference != null) card.append(node('p', `Frecuencia histórica de la liga ${num(market.reference)} %`));
     if (market.projectedMinutes != null) card.append(node('p', `Minutos proyectados ${num(market.projectedMinutes)} · Media prevista ${num(market.expected)}`));
     if (market.settlement) card.append(node('p', Object.entries(market.settlement)
@@ -88,6 +90,12 @@ function show() {
     details.append(list); card.append(details);
     const contextButton = node('button', 'Ver contexto prepartido', 'button button-secondary'); contextButton.type = 'button';
     contextButton.addEventListener('click', async () => { await context.show(row.scope); contextRoot.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); card.append(contextButton);
+    const inspect = node('button', 'Historial y fiabilidad', 'button button-secondary');
+    inspect.type = 'button';
+    inspect.addEventListener('click', () => openInvestigation({ league: row.scope.key, sport: row.scope.sport,
+      season: row.scope.season, fixture: String(row.fixture.id), date: row.fixture.date, market: market.id, playerKey: row.scope.playerKey,
+      line: market.spec?.type === 'total' ? market.spec.line : undefined, period: market.spec?.period, mode: row.mode }));
+    card.append(inspect);
     return card;
   }));
   if (!selected.length) cards.append(node('p', 'No hay estimaciones admisibles para esta seleccion. Revisa el calendario y la cobertura; no significa 0 % de probabilidad.'));
