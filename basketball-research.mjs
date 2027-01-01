@@ -70,7 +70,7 @@ export function parseResearchPlayers(payload, game, now) {
     const existing = played.get(String(raw.player.id)), zero = raw.minutes === 0 || /^0+(?::00)?$/.test(String(raw.minutes));
     return [{ ...existing, id: `research:${game.league}:${game.id}:${raw.player.id}`, matchId: game.id, apiPlayerId: raw.player.id,
       league: game.league, season: game.season, date: game.date, name: text(raw.player.name), team: game[side], teamId: game[`${side}Id`],
-      opponent: game[side === 'home' ? 'away' : 'home'], minutes: existing?.minutes ?? (zero ? 0 : null), starter: raw.type === 'starters',
+      opponent: game[side === 'home' ? 'away' : 'home'], minutes: existing?.minutes ?? (zero ? 0 : null), starter: ['starters', 'bench'].includes(raw.type) ? raw.type === 'starters' : null,
       participation: existing ? 'played' : zero ? 'did_not_play' : 'unknown', source: 'API-Basketball', fetchedAt: now,
       values: existing?.values || { points: null, rebounds: null, assists: null, pra: null, threes: null } }];
   });

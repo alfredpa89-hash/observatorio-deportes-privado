@@ -4,7 +4,8 @@ import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-test('tennis lab HTTP updates free histories, preserves richer fields and isolates fixtures, availability and evaluation', async () => {
+test('tennis lab HTTP updates free histories, preserves richer fields and isolates fixtures, availability and evaluation', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-09-01T12:00:00Z') });
   const root = path.dirname(fileURLToPath(import.meta.url)), temporary = path.resolve(root, '.test-tmp');
   await mkdir(temporary, { recursive: true }); const directory = await mkdtemp(path.join(temporary, 'tennis-http-'));
   assert.ok(directory.startsWith(temporary + path.sep));
@@ -49,6 +50,11 @@ test('tennis lab HTTP updates free histories, preserves richer fields and isolat
       sourceUrl: 'https://example.com/calendar', date: new Date(Date.now() + 6 * 3600000).toISOString() }); assert.equal(fixture.status, 200);
     const date = new Date(Date.parse(fixture.data.date) - 5 * 3600000).toISOString().slice(0, 10);
     const prepared = await post('/api/tennis/daily/prepare', { season: '2026', date }); assert.equal(prepared.status, 200); assert.equal(prepared.data.prepared, 1);
+    const catalog = await get('/api/investigation');
+    assert.ok(catalog.catalog.some(item => item.key === 'atp'));
+    const saved = await get('/api/investigation?sport=tennis&league=atp&fixture=' + fixture.data.id);
+    assert.equal(saved.profiles[0].total.games, 30);
+    assert.ok(saved.previews.length);
     const persisted = JSON.parse(await readFile(path.join(directory, 'state.json'), 'utf8'));
     assert.equal(persisted.tennisLab.snapshots.length, 1); assert.ok(persisted.tennisLab.inputs[persisted.tennisLab.snapshots[0].inputHash]);
     assert.equal((await get('/api/tennis/evaluation')).snapshots, 1);

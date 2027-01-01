@@ -9,7 +9,7 @@ const game = { id: '123', date: '2026-04-01T23:00:00.000Z', season: '2025/2026',
 const payload = () => ({ header: { id: '123', season: { type: 2 }, competitions: [{ date: game.date,
   status: { type: { completed: true } }, competitors: ['home', 'away'].map(side => ({ homeAway: side, team: { displayName: game[side] }, score: String(game[`${side}Points`]) })) }] },
   boxscore: { players: [{ team: { displayName: 'A' }, statistics: [{ labels: ['REB', '3PT', 'MIN', 'AST', 'PTS'], athletes: [
-    { athlete: { displayName: 'P' }, stats: ['8', '3-9', '32:30', '5', '24'] },
+    { athlete: { displayName: 'P' }, starter: true, stats: ['8', '3-9', '32:30', '5', '24'] },
     { athlete: { displayName: 'Missing' }, stats: ['7', '0-2', '12', '-', '0'] },
     { athlete: { displayName: 'DNP' }, didNotPlay: true, stats: ['0', '0-0', '0', '0', '0'] },
     { athlete: { displayName: 'Zero minutes' }, stats: ['0', '0-0', '0', '0', '0'] },
@@ -40,6 +40,8 @@ test('NBA period scores use explicit Q1/Q2 values, not final score proportions o
 test('player box scores use labels, made threes and complete PRA; DNP is not zero', () => {
   const records = parseNbaPlayerBoxscore(payload(), game);
   assert.equal(records.length, 2); assert.equal(records[0].minutes, 32.5);
+  assert.equal(records[0].starter, true);
+  assert.equal(records[1].starter, null);
   assert.deepEqual(records[0].values, { points: 24, rebounds: 8, assists: 5, threes: 3, pra: 37 });
   assert.equal(records[1].values.points, 0); assert.equal(records[1].values.assists, null); assert.equal(records[1].values.pra, null);
   assert.throws(() => parseNbaPlayerBoxscore(payload(), { ...game, id: '456' }), /corresponde/);

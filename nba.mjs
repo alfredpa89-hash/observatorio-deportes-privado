@@ -143,7 +143,9 @@ export function parseNbaPlayerBoxscore(payload, match) {
         const opponent = side === 'home' ? match.away : match.home;
         records.push({ id: `player:nba:nba:${match.season}:${match.date}:${key(player.athlete.displayName)}:${key(name)}:${key(opponent)}`,
           sport: 'nba', leagueKey: null, season: match.season, date: match.date, name: player.athlete.displayName,
-          team: name, opponent, venue: side, minutes, values, source: 'ESPN box score', eventId: match.id });
+          team: name, opponent, venue: side, minutes, values,
+          starter: typeof player.starter === 'boolean' ? player.starter : null,
+          source: 'ESPN box score', eventId: match.id });
       }
     }
   }

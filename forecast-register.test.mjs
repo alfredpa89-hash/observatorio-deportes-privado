@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createInvestigation } from './investigation.mjs';
 import assert from 'node:assert/strict';
 import { createForecastRegister } from './forecast-register.mjs';
 import { createDailyOverview } from './daily-overview.mjs';
@@ -36,7 +37,8 @@ function setup() {
   const getStore = () => store, football = () => combineFootballHistory(store);
   const overview = createDailyOverview({ getStore, now, basketballResearch: { dailyData: basketball }, tennisLab: createTennisLab({ getStore, now }) });
   const register = createForecastRegister({ getStore, now, football, basketball, overview, persist: async () => { writes++; } });
-  return { register, store, data, tennis, football, clock: value => { time = new Date(value); }, writes: () => writes };
+  const investigate = createInvestigation({ getStore, now, football, basketball, register, overview });
+  return { register, investigate, store, data, tennis, football, clock: value => { time = new Date(value); }, writes: () => writes };
 }
 
 test('tennis comparison scores the selected season and can use earlier matches as history', async () => {
@@ -127,4 +129,72 @@ test('team box score needs both sides and all four inputs for pace', () => {
   assert.equal(nbaBoxTeamStats(payload, { home: 'A', away: 'C' }), null);
   statistics.pop();
   assert.equal(nbaBoxTeamStats(payload, { home: 'A', away: 'B' }), null);
+});
+
+test('search links the match to its original forecasts and separates player minutes from unavailable fields', async () => {
+  const { register, investigate, store, data, clock } = setup();
+  const nba = { sport: 'basketball', league: 'nba', season };
+  const player = { ...nba, kind: 'player', q: 'p', entity: 'p', lookback: '5', metric: 'points', line: '20.5' };
+  data.players[0].starter = true;
+  data.players[1].starter = false;
+  const { profiles: [profile] } = investigate(player);
+  assert.equal(profile.total.games, 10);
+  assert.equal(profile.recent.knownStarts, 2);
+  assert.equal(profile.recent.starts, 1);
+  assert.equal(profile.recent.metrics.points.perMinute, 22 / 25);
+  assert.equal(profile.recent.metrics.rebounds.n, 0);
+  assert.equal(profile.hits.hits, 5);
+  assert.equal(investigate({ ...player, venue: 'away', entity: '' }).total, 0);
+  const fixture = { ...nba, fixture: 'next' };
+  assert.ok(investigate(fixture).previews.length);
+  const custom = investigate({ ...fixture, period: 'ft', line: '223.5' }).previews[0].markets;
+  assert.ok(custom.some(market => market.id === 'total-223.5-over' && market.spec.line === 223.5));
+  await register.capture();
+  const before = investigate(fixture);
+  assert.equal(before.forecasts.length, 2);
+  assert.ok(investigate({ ...fixture, period: 'ft', line: '223.5' }).previews[0].markets.some(row => row.id === 'total-223.5-over'));
+  const spread = before.forecasts[0].markets.find(row => row.id === 'spread-home');
+  assert.equal(spread.alternative.lookback, 15);
+  assert.equal(spread.reliability.n, 0);
+  assert.equal(before.forecasts[0].lookback, 20);
+  clock('2026-12-14T12:00:00Z');
+  Object.assign(data.games.at(-1), { status: 'FT', finished: true, homePoints: 100, awayPoints: 95 });
+  const after = investigate(fixture);
+  assert.equal(after.forecasts[0].markets.find(row => row.id === 'spread-home').outcome, 1);
+  assert.equal(after.forecasts[0].markets.find(row => row.id === 'spread-home').reliability.n, 0);
+  assert.equal(after.profiles[0].total.games, 40);
+  assert.equal(after.previews.length, 0);
+  assert.equal(investigate({ ...nba, fixture: '1' }).forecasts.length, 0);
+  assert.equal(register.evaluation().byCondition.find(row => row.comparisons.length).comparisons[0].primary.n, 1);
+  const later = { ...data.games.at(-1), status: 'NS', homePoints: null, awayPoints: null, date: '2026-12-14T21:00:00Z', finished: false, id: 'later' };
+  data.games.push(later);
+  await register.capture({ force: true });
+  const laterMarket = investigate({ ...nba, fixture: 'later' }).forecasts[0].markets.find(row => row.id === 'spread-home');
+  assert.equal(laterMarket.reliability.n, 1);
+  assert.equal(laterMarket.reliability.hits, 1);
+  assert.ok(laterMarket.reliability.low < 100);
+  assert.equal(store.forecastRegister.entries[0].markets[0].reliability, undefined);
+});
+
+test('football, EuroLeague and ATP share the search but preserve their own history and conditions', async () => {
+  const { investigate, register, store, data, tennis, clock } = setup();
+  const football = { sport: 'football', league: 'f', kind: 'team', q: 'á', entity: 'A', opponent: 'B' };
+  assert.equal(investigate(football).profiles[0].total.metrics.halfTimeGoals.average, 1);
+  assert.equal(investigate(football).profiles[0].recent.metrics.corners.n, 0);
+  const atp = { sport: 'tennis', league: 'atp', kind: 'player', entity: 'atp:1', surface: 'Hard', bestOf: '3' };
+  const stats = investigate(atp).profiles[0].recent.metrics;
+  assert.equal(stats.serve.average, 65);
+  assert.equal(stats.returns.average, 35);
+  assert.equal(stats.converted.n, 0);
+  data.games.forEach(game => { game.league = 'euroleague'; });
+  const euro = { sport: 'basketball', league: 'euroleague', fixture: 'next' };
+  assert.equal(investigate(euro).profiles[0].recent.metrics.points.average, 110);
+  await register.capture();
+  clock('2026-12-14T12:00:00Z');
+  tennis.push({ ...tennis[0], date, id: 'actual' });
+  const market = investigate({ ...atp, kind: 'match', entity: '', fixture: 'actual' }).forecasts[0].markets
+    .find(row => row.spec?.score === '2-1');
+  assert.equal(market.alternative.lookback, 5);
+  assert.equal(market.outcome, 0);
+  assert.equal(store.forecastRegister.entries.find(row => row.sport === 'tennis').markets.find(row => row.spec?.score === '2-0').alternative, undefined);
 });

@@ -12,7 +12,7 @@ const NAMES = { nba: 'NBA', euroleague: 'Euroliga', endesa: 'Liga Endesa' };
 const fresh = (row, cutoff) => Date.parse(row.date) < cutoff && (!row.availableAfter || Date.parse(row.availableAfter) < cutoff);
 const publicMarket = row => ({ id: row.id, label: row.label, group: row.group, probability: row.probability,
   ...(row.handicapKind && { settlement: row.settlement, handicapKind: row.handicapKind, period: row.period, side: row.side, line: row.line }), calibrated: row.calibrated === true,
-  reference: row.reference, calibrationN: row.calibrationN || 0, observed: row.observed || null, spec: row.spec || null });
+  reference: row.reference, calibrationN: row.calibrationN || 0, observed: row.observed || null, spec: row.spec || null, simulationVersion: row.simulationVersion });
 const newest = rows => rows.map(row => row.date).filter(Boolean).sort().at(-1) || null;
 const fieldFor = new Map(footballCountMarkets().map(row => [row.group, row.metric]));
 function footballEvidence(report, market) {
@@ -60,7 +60,14 @@ function playerPreviews(data, fixture, scope, cutoff) {
     for (const [metric, line] of Object.entries(lines)) {
       const options = { records, player: name, team, league, season, cutoff, lookback, metric, line,
         status: ['questionable', 'active'].includes(status) ? status : 'unknown' };
-      let projection = forecastPlayer(options);
+      let projection;
+      try {
+        projection = forecastPlayer(options);
+      } catch (error) {
+        if (error.message !== 'Minutos proyectados no validos.') throw error;
+        continue;
+      }
+      if (status === 'minutes_limit' && latest.minutesLimit < 1) continue;
       if (status === 'minutes_limit' && latest.minutesLimit < projection.projectedMinutes) {
         projection = forecastPlayer({ ...options, projectedMinutes: latest.minutesLimit });
       }
@@ -84,21 +91,30 @@ function playerPreviews(data, fixture, scope, cutoff) {
   return rows;
 }
 
+function compareWindow(select, lookback, markets, evidence) {
+  const market = markets.find(select);
+  if (!finite(market?.probability)) return [];
+  const sample = evidence(market);
+  if (sample.level >= 3 || sample.n < Math.min(lookback, 20)) return [];
+  return [{ id: market.id, lookback, probability: market.probability }];
+}
+
 export function createDailyOverview({ getStore, basketballResearch, basketballDaily, tennisLab, football, now = () => new Date() }) {
   let cached;
   function state(body = {}, record = false, sources = {}) {
     const store = getStore(), cutoff = now().toISOString(), time = Date.parse(cutoff), today = localDay(cutoff);
     const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
     const day = body.day || today, sport = body.sport || 'basketball';
-    if (![today, tomorrow].includes(day) || !['all', 'basketball', 'football', 'tennis'].includes(sport))
+    if ((!body.fixture && ![today, tomorrow].includes(day)) || !['all', 'basketball', 'football', 'tennis'].includes(sport))
       throw new SportsError(400, 'Selecciona hoy o manana, en Guayaquil, y un deporte disponible.');
+    const target = body.fixture;
     const cacheKey = `${day}:${sport}:${body.period || 'ft'}:${body.line || ''}:${record}`;
-    if (cached?.store === store && cached.key === cacheKey && time - cached.at < 30000) return cached.value;
+    if (!target && cached?.store === store && cached.key === cacheKey && time - cached.at < 30000) return cached.value;
     const rows = [], coverage = [], issues = [];
-    const upcoming = row => !row.integrityWarning && !/T04:59:59\.999Z$/.test(row.date) && Number.isFinite(Date.parse(row.date)) && localDay(row.date) === day && Date.parse(row.date) >= time + 5 * 60000 &&
+    const upcoming = row => (!target || String(row.id) === String(target)) && !row.integrityWarning && !/T04:59:59\.999Z$/.test(row.date) && Number.isFinite(Date.parse(row.date)) && localDay(row.date) === day && Date.parse(row.date) >= time + 5 * 60000 &&
       row.timeKnown !== false && (!row.fetchedAt || Date.parse(row.fetchedAt) <= time) && !row.finished && !row.preseason && !row.referenceOnly &&
       (!row.status || ['NS', 'Scheduled', 'STATUS_SCHEDULED'].includes(row.status));
-    const add = (fixture, report, markets, support, scope) => {
+    const add = (fixture, report, markets, support, scope, compare) => {
       const usable = markets.filter(row => finite(row.probability));
       const contextScope = { ...scope, fixtureId: fixture.id, ...(scope.sport === 'tennis'
         ? { playerKeys: [fixture.player1Key, fixture.player2Key] } : { names: [fixture.home, fixture.away] }) };
@@ -108,7 +124,7 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
         if (!evidenceCache.has(key)) evidenceCache.set(key, support(market));
         return { ...publicMarket(market), evidence: evidenceCache.get(key) };
       });
-      rows.push({ id: `${scope.sport}:${scope.key}:${fixture.id}`, fixture, scope: contextScope, markets: supported,
+      rows.push({ id: `${scope.sport}:${scope.key}:${fixture.id}`, fixture, scope: contextScope, markets: supported, ...(record && compare && { compare }),
         expectedTotal: report.meta?.expectedTotalPoints ?? null, periods: report.meta?.periods, version: report.meta?.version || 'tennis-research-v1',
         mode: 'preview', cutoff,
         sources: [...new Set([...(report.history?.home || report.a?.history || []), ...(report.history?.away || report.b?.history || [])].map(row => row.source).filter(Boolean))] });
@@ -116,6 +132,7 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
     if ((sport === 'all' || sport === 'basketball') && (!record || store.dataControl?.automatic?.basketball !== false)) {
       const data = sources.basketball ??= basketballResearch.dailyData?.() || basketballResearch.prematchData();
       for (const [league, name] of Object.entries(NAMES)) {
+        if (target && body.league !== league) continue;
         const history = data.games.filter(row => row.league === league && row.finished && fresh(row, time));
         const fixtures = data.games.filter(row => row.league === league && upcoming(row) &&
           !/pre.?season|friendly/i.test(row.phase || '') && (league !== 'nba' || regularNba(row.date, row.season, row.phase || '')));
@@ -124,33 +141,48 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
         if (league === 'endesa') continue;
         for (const fixture of record ? fixtures : fixtures.slice(0, 16)) {
           try {
-            const report = buildBasketballScenarios({ matches: data.games, league, season: fixture.season, home: fixture.home, away: fixture.away,
-              date: fixture.date, cutoff, lookback: 20, neutralSite: fixture.neutralSite }, body);
+            const options = { matches: data.games, league, season: fixture.season, home: fixture.home, away: fixture.away,
+              date: fixture.date, cutoff, lookback: 20, neutralSite: fixture.neutralSite };
+            const report = buildBasketballScenarios(options, body);
+            const candidate = league === 'nba' ? ['spread-home', 15] : ['ht-total-over', 10];
             add({ ...fixture, competition: name }, report, report.markets,
               market => basketballTeamEvidence(report.history, market.spec, report.meta),
-              { sport: 'basketball', key: league, season: fixture.season, home: fixture.home, away: fixture.away, kind: 'team', lookback: 20, cutoff });
+              { sport: 'basketball', key: league, season: fixture.season, home: fixture.home, away: fixture.away, kind: 'team', lookback: 20, cutoff },
+              () => {
+                const alternate = buildBasketballScenarios({ ...options, lookback: candidate[1] }, body);
+                return compareWindow(market => market.id === candidate[0], candidate[1], alternate.markets,
+                  market => basketballTeamEvidence(alternate.history, market.spec, alternate.meta));
+              });
             rows.push(...playerPreviews(data, rows.at(-1).fixture, rows.at(-1).scope, cutoff));
           } catch (error) { issues.push(`${name}: ${error.message}`); }
         }
       }
-      const saved = record ? { rows: [] } : basketballDaily.state({ day, kind: 'player' });
-      for (const item of saved.rows) rows.push({ id: item.id, fixture: { ...item.fixture, competition: item.competition }, mode: 'sealed', cutoff: item.createdAt,
+      const saved = record || target && (day < today || Date.parse(day) - Date.parse(today) > 7 * 86400000)
+        ? { rows: [] } : basketballDaily?.state({ day, kind: 'player' }) || { rows: [] };
+      for (const item of saved.rows.filter(item => !target || item.league === body.league && String(item.fixture.id) === String(target))) rows.push({ id: item.id, fixture: { ...item.fixture, competition: item.competition }, mode: 'sealed', cutoff: item.createdAt, createdAt: item.createdAt, version: item.modelVersion,
         scope: { sport: 'basketball', key: item.league, season: item.fixture.season, team: item.spec.team, playerKey: item.spec.playerKey, fixtureId: item.fixture.id, kind: 'player', lookback: item.lookback, cutoff },
         sources: item.sources, markets: [{ ...item, group: `player-${item.spec.metric}`, evidence: item.evidence }], availability: item.availability });
     }
     if ((sport === 'all' || sport === 'football') && (!record || store.dataControl?.automatic?.football !== false)) {
       const view = sources.football ??= football?.() || combineFootballHistory(store, cutoff);
       for (const league of Object.values(view.leagues)) {
+        if (target && body.league !== league.key) continue;
         const fixtures = Object.values(league.fixturesBySeason || {}).flat().filter(upcoming);
         const history = view.matches.filter(row => row.leagueKey === league.key && isFinished(row) && footballAvailableTime(row) < time);
         coverage.push({ sport: 'football', key: league.key, name: league.name, fixtures: fixtures.length, latest: newest(history),
           note: fixtures.length ? 'Solo datos guardados; cada condicion conserva sus faltantes.' : 'Sin calendario admisible guardado para este dia.' });
         for (const fixture of record ? fixtures : fixtures.slice(0, 8)) {
           if (!record && rows.filter(row => row.scope.sport === 'football').length >= 24) { issues.push('Futbol: se muestran hasta 24 encuentros por lectura.'); break; }
-          const report = buildReport({ matches: history, leagueKey: league.key, leagueName: league.name, season: fixture.season,
-            home: fixture.home, away: fixture.away, cutoff, lookback: 20 });
+          const options = { matches: history, leagueKey: league.key, leagueName: league.name, season: fixture.season,
+            home: fixture.home, away: fixture.away, cutoff, lookback: 20 };
+          const report = buildReport(options);
           add({ ...fixture, competition: league.name }, report, report.markets, market => footballEvidence(report, market),
-            { sport: 'football', key: league.key, season: fixture.season, home: fixture.home, away: fixture.away, kind: 'team', lookback: 20, cutoff });
+            { sport: 'football', key: league.key, season: fixture.season, home: fixture.home, away: fixture.away, kind: 'team', lookback: 20, cutoff },
+            league.name === 'Liga Profesional Argentina' ? () => [10, 30].flatMap(lookback => {
+              const id = lookback === 10 ? 'goals-over-1.5' : 'result-away';
+              const alternate = buildReport({ ...options, lookback });
+              return compareWindow(market => market.id === id, lookback, alternate.markets, market => footballEvidence(alternate, market));
+            }) : null);
         }
       }
     }
@@ -166,7 +198,8 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
             return latest?.status === 'out' && Date.parse(latest.expiresAt) > time;
           });
           if (out) { issues.push(`${fixture.player1}–${fixture.player2}: baja reportada; sin estimacion.`); continue; }
-          const report = tennisLab.comparison({ ...fixture, fixtureCategory: fixture.category, category: 'all', tournament: '', lookback: 20, cutoff });
+          const options = { ...fixture, fixtureCategory: fixture.category, category: 'all', tournament: '', lookback: 20, cutoff };
+          const report = tennisLab.comparison(options);
           const markets = [...report.estimates];
           for (const row of report.setScores.rows) {
             const side = Number(row.playerKey === fixture.player2Key);
@@ -178,11 +211,11 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
           for (const row of report.handicaps) {
             const side = Number(row.playerKey === fixture.player2Key);
             markets.push({ ...row, group: 'handicap-juegos', probability: row.simulated,
-              spec: { kind: 'games-handicap', side, line: row.line }, observed: { [side ? 'away' : 'home']: { hits: row.hits, n: row.n } } });
+              simulationVersion: report.simulation.version, spec: { kind: 'games-handicap', side, line: row.line }, observed: { [side ? 'away' : 'home']: { hits: row.hits, n: row.n } } });
           }
           for (const row of report.scenarios.filter(item => item.group === 'handicap' && item.label.endsWith(' sets'))) {
             markets.push({ ...row, id: `sets-handicap-${row.side}-${row.line}`, group: 'handicap-sets', probability: row.simulated,
-              spec: { kind: 'sets-handicap', side: row.side, line: row.line }, observed: { [row.side ? 'away' : 'home']: { hits: row.hits, n: row.n } } });
+              simulationVersion: report.simulation.version, spec: { kind: 'sets-handicap', side: row.side, line: row.line }, observed: { [row.side ? 'away' : 'home']: { hits: row.hits, n: row.n } } });
           }
           add({ ...fixture, home: fixture.player1, away: fixture.player2, competition: fixture.tournament }, report, markets, market => {
             const samples = [report.a, report.b].map((player, index) => {
@@ -200,14 +233,24 @@ export function createDailyOverview({ getStore, basketballResearch, basketballDa
             return { ...weakest, samples, n: Math.min(...samples.map(item => item.n)),
               reasons: [...new Set([...samples.flatMap(item => item.reasons), 'Fechas históricas por semana del torneo cuando falta el día exacto.'])] };
           },
-            { sport: 'tennis', key: 'atp', season: fixture.season, player1Key: fixture.player1Key, player2Key: fixture.player2Key, kind: 'player', lookback: 20, cutoff });
+            { sport: 'tennis', key: 'atp', season: fixture.season, player1Key: fixture.player1Key, player2Key: fixture.player2Key, kind: 'player', lookback: 20, cutoff },
+            fixture.bestOf === 3 ? () => {
+              const alternate = tennisLab.comparison({ ...options, lookback: 5 });
+              const first = [fixture.player1Key, fixture.player2Key].sort()[0];
+              const row = alternate.setScores.rows.find(item => item.playerKey === first && item.setsLost === 1);
+              if (!finite(row?.probability) || [alternate.a, alternate.b].some(player =>
+                player.history.filter(item => finite(item.values.setsWon)).length < 5)) return [];
+              return [{ id: row.id, lookback: 5, probability: row.probability }];
+            } : null);
         } catch (error) { issues.push(`${fixture.tournament}: ${error.message}`); }
       }
     }
     const value = { day, today, tomorrow, sport, generatedAt: cutoff, timeZone: 'America/Guayaquil', rows, coverage, issues: [...new Set(issues)],
       notice: 'Vista exploratoria, no pronosticos nuevos sellados. No consulta proveedores ni modifica modelos. Mayor porcentaje no garantiza acierto. Lineas internas, no cuotas actuales. Disponibilidad y minutos por verificar.' };
-    if (!record) cached = { store, key: cacheKey, at: time, value };
+    if (!record && !target) cached = { store, key: cacheKey, at: time, value };
     return value;
   }
-  return { state, forRegister: (day, sources) => state({ sport: 'all', day }, true, sources), invalidate: () => { cached = null; } };
+  return { state, forFixture: (fixture, sport, league, sources, selection = {}) =>
+    state({ day: localDay(fixture.date), fixture: fixture.id, sport, league, ...selection }, false, sources),
+    forRegister: (day, sources) => state({ sport: 'all', day }, true, sources), invalidate: () => { cached = null; } };
 }

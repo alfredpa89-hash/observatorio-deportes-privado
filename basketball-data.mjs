@@ -85,7 +85,7 @@ export function parsePlayerStats(payload, game) {
     const points = count(row.points), rebounds = count(row.rebounds?.total), assists = count(row.assists), threes = count(row.threepoint_goals?.total);
     result.push({ id: `basketball:${game.league}:${game.id}:${row.player.id}`, matchId: game.id, apiPlayerId: row.player.id,
       sport: game.league === 'nba' ? 'nba' : 'basketball', league: game.league, name: name(row.player.name), team: game[side], opponent: game[side === 'home' ? 'away' : 'home'],
-      date: game.date, season: game.season, venue: side, minutes, starter: row.type === 'starters', source: 'API-Basketball',
+      date: game.date, season: game.season, venue: side, minutes, starter: ['starters', 'bench'].includes(row.type) ? row.type === 'starters' : null, source: 'API-Basketball',
       shooting: normalizeApiShooting(rawShooting(row), hint),
       values: { points, rebounds, assists, threes, pra: [points, rebounds, assists].every(value => value !== null) ? points + rebounds + assists : null } });
   }

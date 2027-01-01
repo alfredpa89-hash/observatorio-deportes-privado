@@ -59,7 +59,7 @@ function fieldsFor(sport, kind) {
     definition('sets', 'Sets del encuentro', [2.5, 3.5, 4.5])];
 }
 
-function teamRecord(match, sport, name) {
+export function teamRecord(match, sport, name) {
   const atHome = key(match.home) === key(name);
   const side = atHome ? 'home' : 'away';
   const values = {};

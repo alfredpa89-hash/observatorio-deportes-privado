@@ -14,6 +14,7 @@ import { createBasketballResearch } from './basketball-research.mjs';
 import { createBasketballDaily } from './basketball-daily.mjs';
 import { runWindow, evaluationCatalog } from './window-evaluation.mjs';
 import { createForecastRegister } from './forecast-register.mjs';
+import { createInvestigation } from './investigation.mjs';
 import { createDailyOverview } from './daily-overview.mjs';
 import { createNbaOfficial } from './nba-official.mjs';
 import { createBasketballPanel } from './basketball-panel.mjs';
@@ -173,6 +174,8 @@ const basketballDaily = createBasketballDaily({ getStore: () => store, research:
 const dailyOverview = createDailyOverview({ getStore: () => store, basketballResearch, basketballDaily, tennisLab, football: combinedFootballStore });
 const register = createForecastRegister({ getStore: () => store, persist, overview: dailyOverview,
   football: combinedFootballStore, basketball: basketballResearch.dailyData });
+const investigate = createInvestigation({ getStore: () => store, football: combinedFootballStore,
+  basketball: basketballResearch.dailyData, register, overview: dailyOverview });
 const profiles = createProfilesService({ getStore: () => store, persist, parseCsvRows, parseCsvDateTime,
   getFootballStore: key => store.leagues[key] ? store : combinedFootballStore(),
   footballCatalog: key => store.leagues[key] ? [catalogEntry(store.leagues[key])] : competitionCatalog(), sportsState: () => sports.state(),
@@ -1550,7 +1553,11 @@ async function route(request, response) {
       return sendJson(response, 200, await runWindow(body, football, games, store.sports?.tennis?.datasets));
     }
     if (request.method === 'GET' && url.pathname === '/api/forecasts') return sendJson(response, 200, register.evaluation());
-    if (request.method === 'GET' && url.pathname === '/api/daily-overview') return sendJson(response, 200, dailyOverview.state(Object.fromEntries(url.searchParams)));
+    if (request.method === 'GET' && url.pathname === '/api/investigation') return sendJson(response, 200, investigate(Object.fromEntries(url.searchParams)));
+    if (request.method === 'GET' && url.pathname === '/api/daily-overview') {
+      return sendJson(response, 200, register.decorateOverview(dailyOverview.state({ day: url.searchParams.get('day'), sport: url.searchParams.get('sport'),
+        period: url.searchParams.get('period'), line: url.searchParams.get('line') })));
+    }
     if (request.method === 'GET' && url.pathname === '/api/daily-overview/evaluation') {
       const sport = url.searchParams.get('sport') || 'basketball', league = url.searchParams.get('league') || 'nba';
       if (sport === 'tennis') return sendJson(response, 200, { sport, ...tennisLab.evaluation() });

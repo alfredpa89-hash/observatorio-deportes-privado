@@ -343,14 +343,17 @@ export function createSportsService({ getStore, persist, parseCsvRows, parseCsvD
       (game.overtime === false && !game.stats?.home?.fieldGoalsAttempted && !storeChecked(game)) ||
       (Date.parse(game.date) >= from && time - Date.parse(checks[String(game.id)]) > 86400000);
     const candidates = unique([...recent, ...focused]).filter(incomplete).sort((a,b) => b.date.localeCompare(a.date));
-    const pendingGames = candidates.slice(0, 4);
+    // Fill spare slots with missing box scores from this season, newest first.
+    const remaining = finals.filter(game => game.source === NBA_SOURCE.id && !cached.has(String(game.id)))
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const pendingGames = unique([...candidates, ...remaining]).slice(0, 4);
     let imported=0,downloaded=0;const warnings=[];
     for(const game of pendingGames) {
       try {const result=await loadNbaPlayers({sport:'nba',season,team:game.home,lookback:30,maxGames:1,onlyMatchIds:[game.id],refreshRecent:true,cutoff:current.toISOString()});imported+=result.imported;downloaded+=result.downloaded;}
       catch {warnings.push(`${game.home}: participaciones pendientes; se conserva el historial.`);}
     }
     for (const id of getStore().nbaPlayerBoxscores || []) cached.add(id);
-    return { imported, completed: downloaded, pending: candidates.filter(incomplete).length, warning: warnings.join(' ') || null };
+    return { imported, completed: downloaded, pending: unique([...candidates, ...remaining]).filter(incomplete).length, warning: warnings.join(' ') || null };
   }
   return { state, load, importCsv, report, list, addFixture, removeFixture, loadNbaPlayers, loadNbaDailyPlayers };
 }
